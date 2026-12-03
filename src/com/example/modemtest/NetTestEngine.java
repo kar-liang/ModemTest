@@ -225,12 +225,16 @@ public class NetTestEngine {
 
         try {
             log("开始测试：" + describePlan());
-            if (!A11y.ready()) {
-                log("无障碍服务未开启 —— 无法读取系统设置页，测试无法进行");
+            // 只有真正要读界面/点界面的项才要求无障碍。
+            // 飞行模式走直写 Settings 时不碰任何界面——它是唯一能在
+            // 无障碍关着的情况下跑的项，不该被统一前置检查挡掉。
+            if (needsA11y() && !A11y.ready()) {
+                log("无障碍服务未开启 —— 搜网 / SIM 停用 / 制式切换需要读取系统设置页");
                 Step s = new Step();
                 s.name = "前置检查";
                 s.pass = false;
-                s.detail = "无障碍服务未开启，请到 设置 → 辅助功能 里打开 ModemTest";
+                s.detail = "无障碍服务未开启。飞行模式可单独跑，其余项请先到"
+                        + " 设置 → 辅助功能 里打开 ModemTest";
                 record(s);
                 throw new Abort();
             }
@@ -295,8 +299,19 @@ public class NetTestEngine {
         }
     }
 
-    private List<Integer> simsToTest() {
-        List<Integer> out = new ArrayList<Integer>();
+    /**
+     * 本次勾选的项里，有没有必须依赖无障碍的。
+     *
+     * 搜网 / SIM 停用 / 制式切换都要读系统设置页、点界面上的控件，必须无障碍；
+     * 飞行模式只要拿到 WRITE_SECURE_SETTINGS 就直写系统设置，与界面无关，
+     * 所以「只勾飞行模式 + 已授权」时可以完全不开无障碍。
+     */
+    private boolean needsA11y() {
+        if (p.tSearch || p.tSim || p.tPrefs) return true;
+        return p.tAirplane && !canWriteSecureSettings();
+    }
+
+    private List<Integer> simsToTest() {        List<Integer> out = new ArrayList<Integer>();
         if (p.simIndex == 0) {
             out.add(1);
             out.add(2);

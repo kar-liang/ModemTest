@@ -535,9 +535,23 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
     private boolean a11yRetried = false;
 
     private void startTest() {
-        // 服务绑定是异步的，刚进页面/刚重装完时可能还没连上。
-        // 这里给一次 1.5s 的宽限，而不是立刻把用户踢到无障碍设置页。
-        if (!A11y.ready()) {
+        NetTestEngine.Params p = collect();
+        android.util.Log.d("NetTest", "startTest 参数: 飞行=" + p.tAirplane + " 搜网=" + p.tSearch
+                + " SIM=" + p.tSim + " 制式=" + p.tPrefs
+                + " needA11y=" + needsA11y(p) + " a11yReady=" + A11y.ready());
+        if (!p.tAirplane && !p.tSearch && !p.tSim && !p.tPrefs) {
+            toast("至少勾选一个测试项");
+            return;
+        }
+        if (p.tPrefs && p.prefTypes.isEmpty()) {
+            toast("勾选了首选网络类型，但没选制式");
+            return;
+        }
+
+        // 只有需要读界面/点界面的项才检查无障碍。
+        // 服务绑定是异步的，刚进页面/刚重装完可能还没连上，给一次 1.5s 宽限，
+        // 而不是立刻把人踢到无障碍设置页。
+        if (needsA11y(p) && !A11y.ready()) {
             if (!a11yRetried) {
                 a11yRetried = true;
                 toast("正在连接无障碍服务…");
@@ -549,20 +563,11 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
                 return;
             }
             a11yRetried = false;
-            toast("无障碍服务未连接，请先开启");
+            toast("搜网 / SIM / 制式 需要无障碍服务，请先开启");
             openAccessibility();
             return;
         }
         a11yRetried = false;
-        NetTestEngine.Params p = collect();
-        if (!p.tAirplane && !p.tSearch && !p.tSim && !p.tPrefs) {
-            toast("至少勾选一个测试项");
-            return;
-        }
-        if (p.tPrefs && p.prefTypes.isEmpty()) {
-            toast("勾选了首选网络类型，但没选制式");
-            return;
-        }
         hideKeyboard();
         saveInputs();
 
@@ -580,6 +585,18 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         Holder.engine.start();
         applyRunButton();
         updateProgress(0, Holder.total, "启动中");
+    }
+
+    /** 本次勾选的项是否需要无障碍（飞行模式能直写就不需要） */
+    private boolean needsA11y(NetTestEngine.Params p) {
+        if (p.tSearch || p.tSim || p.tPrefs) return true;
+        if (!p.tAirplane) return false;
+        try {
+            return checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     private void stopTest() {

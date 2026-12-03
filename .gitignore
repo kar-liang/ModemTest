@@ -33,3 +33,9 @@ _*.sh
 *.iml
 gen/
 classes/
+
+# 构建中间文件
+sources.txt
+
+# 验收截图
+shots/

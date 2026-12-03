@@ -2,6 +2,9 @@ package com.example.modemtest;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -16,66 +19,87 @@ import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
-import android.telephony.TelephonyManager;
+import android.text.InputType;
 import android.text.method.ScrollingMovementMethod;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * ModemTest v1.6
- *  1) 自动拨号，三种模式：
- *       ① 单号码（默认卡）
- *       ② 两个号码轮流（默认卡）          A→B→A→B
- *       ③ 双卡绑定轮流  ← SIM1 打号码1、SIM2 打号码2，轮流 SIM1→SIM2→SIM1
- *  2) 切换网络模式 NR/LTE/WCDMA/GSM
- *  3) ping 时延（多目标 + 曲线）
+ * ModemTest v3.0 —— Material 3 Expressive 界面 / 已移除 ping 功能
+ *
+ * 本类只负责业务：拨号调度、挂断兜底、双卡探测、权限。
+ * 长相全部在 {@link UiKit}，本类拿不到任何色值。
+ *
+ * 功能：
+ *  1) 自动拨号三种模式（互斥）：① 单号 ② 两号码轮流 A→B→A ③ 双卡绑定 SIM1→号码1 / SIM2→号码2
+ *  2) 到点自动挂断：endCall() → ITelephony 反射 → getITelephony 反射 → 无障碍点击
+ *
+ * v3.0 变更：
+ *  - 移除 ping 时延模块（连同 INTERNET / ACCESS_NETWORK_STATE 权限）
+ *  - 界面换 M3 Expressive：pill 按钮、24dp 卡片、三段互斥选择器、底部固定操作栏
+ *  - 三个模式从两个可同时勾选的 CheckBox 改成 Segmented Button —— 原来能勾出
+ *    「轮流 + 双卡绑定」这种互相矛盾的组合，现在结构上不可能
  */
 public class MainActivity extends Activity {
 
     private static final String PREF = "modemtest";
     private static final int REQ = 1001;
 
+    private static final int MODE_SINGLE  = 0;   // 只打号码1
+    private static final int MODE_ROUND   = 1;   // 号码1 / 号码2 交替
+    private static final int MODE_SIMBIND = 2;   // SIM1→号码1，SIM2→号码2
+
+    /** 底部操作栏高度（dp），滚动内容要让出这块空间，否则最后一张卡片被压住 */
+    private static final int DOCK_H = 108;
+
+    private UiKit k;
+    private String verName = "";
+
+    // ---- 视图 ----
     private EditText etPhone1, etPhone2, etTimes, etTalk, etGap;
-    private CheckBox cbRound, cbSimBind, cbAutoHangup;
-    private Button btnStart, btnStop, btnHangup, btnPingStart, btnPingStop;
-    private TextView tvStatus, tvLog, tvPingResult, tvSimInfo;
+    private UiKit.M3Switch swAutoHangup;
+    private UiKit.Segmented segMode;
+    private TextView btnMain, fabHangup, tvStatus, tvLog, tvSimInfo, tvA11y;
+    private TextView tvProgressLabel, tvProgressNum;
+    private UiKit.M3Progress pbProgress;
     private SharedPreferences sp;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
 
+    // ---- 拨号状态机 ----
     private boolean dialing = false;
-    private int dialIndex = 0, dialTotal = 0;
+    private int dialIndex = 0, dialTotal = 0, totalCalls = 0;
     private long talkMs = 0, gapMs = 0;
     private int roundIdx = 0;          // 0 = 该打 号码1/SIM1，1 = 号码2/SIM2
     private int count1 = 0, count2 = 0;
     private String phone1 = "", phone2 = "";
+    private int modeIndex = MODE_SINGLE;
 
-    // 双卡账号缓存
-    private final List<PhoneAccountHandle> simHandles = new ArrayList<>();
-    private final List<String> simLabels = new ArrayList<>();
-
-    private final List<PingTarget> pingTargets = new ArrayList<>();
-    private boolean pinging = false;
+    private final List<PhoneAccountHandle> simHandles = new ArrayList<PhoneAccountHandle>();
+    private final List<String> simLabels = new ArrayList<String>();
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         sp = getSharedPreferences(PREF, MODE_PRIVATE);
-        // 兜底：构建 UI 期间任何异常都先显示一个可滚动的错误页，而不是直接闪退
+        k = new UiKit(this);
+        try {
+            android.content.pm.PackageInfo pi =
+                    getPackageManager().getPackageInfo(getPackageName(), 0);
+            verName = pi.versionName == null ? "" : pi.versionName;
+        } catch (Exception ignore) { verName = ""; }
+
+        modeIndex = loadMode();
+        applyStatusBar();
+
         View content;
         try {
             content = buildUi();
@@ -83,36 +107,117 @@ public class MainActivity extends Activity {
             content = buildErrorUi(t);
         }
         setContentView(content);
-        try {
-            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-            log("包名: " + getPackageName() + "  版本: " + pi.versionName + " (code " + pi.versionCode + ")");
-        } catch (Exception e) {
-            log("包名: " + getPackageName());
-        }
+
+        log("包名: " + getPackageName() + "  版本: " + verName);
         log("无障碍服务: " + (HangupService.isEnabled(MainActivity.this) ? "已开启 ✓" : "未开启（自动挂断需要它）"));
+        logRestored();
+        refreshA11yChip();
         try { refreshSim(); } catch (Throwable t) { log("refreshSim 异常: " + t); }
         try { askPermissions(); } catch (Throwable t) { log("askPermissions 异常: " + t); }
     }
 
-    /** UI 构建失败时的降级界面：把堆栈显示出来，方便定位 */
+    /** 启动时告诉用户「上次填的东西已经回来了」，否则他分不清是记住了还是碰巧 */
+    private void logRestored() {
+        try {
+            String p1 = sp.getString("phone1", "");
+            String p2 = sp.getString("phone2", "");
+            if (p1.isEmpty() && p2.isEmpty()) return;
+            StringBuilder sb = new StringBuilder("已载入上次配置: ");
+            if (!p1.isEmpty()) sb.append("号码1=").append(p1);
+            if (!p2.isEmpty()) sb.append("  号码2=").append(p2);
+            sb.append("  ").append(prefNum("times", 10)).append("通/")
+              .append(prefNum("talk", 10)).append("s通话/")
+              .append(prefNum("gap", 10)).append("s间隔");
+            log(sb.toString());
+        } catch (Throwable ignore) {}
+    }
+
+    /**
+     * 把界面上的所有输入落盘。
+     *
+     * 调用时机：onPause（切后台 / 按 home / 被系统回收前都会走到）和点「开始」时。
+     * 只在点开始时存是不够的 —— 填完号码直接退出是最常见的丢数据场景。
+     */
+    private void saveInputs() {
+        if (etPhone1 == null || etPhone2 == null || etTimes == null
+                || etTalk == null || etGap == null || swAutoHangup == null) return;
+        sp.edit()
+          .putString("phone1", etPhone1.getText().toString().trim())
+          .putString("phone2", etPhone2.getText().toString().trim())
+          .putString("times", etTimes.getText().toString().trim())
+          .putString("talk", etTalk.getText().toString().trim())
+          .putString("gap", etGap.getText().toString().trim())
+          .putBoolean("autohangup", swAutoHangup.isChecked())
+          .putInt("mode", modeIndex)
+          .apply();
+    }
+
+    /**
+     * 读一个「可能存过 int 也可能存过 String」的偏好值。
+     *
+     * v3.0 及以前 times / talk / gap 存的是 int；v3.1 起改存 String，
+     * 好处是用户输错内容（比如「1o」）也能原样保留，不至于重启后被重置成默认值。
+     * 这里走 getAll() 再 String.valueOf，避免 getString 读到旧 int 时抛 ClassCastException。
+     */
+    private String prefNum(String key, int def) {
+        try {
+            Object o = sp.getAll().get(key);
+            if (o == null) return String.valueOf(def);
+            String s = String.valueOf(o).trim();
+            return s.length() == 0 ? String.valueOf(def) : s;
+        } catch (Throwable t) {
+            return String.valueOf(def);
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        saveInputs();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (HangupService.isEnabled(MainActivity.this)) log("无障碍服务: 已开启 ✓");
+        refreshA11yChip();
+        try { refreshSim(); } catch (Throwable t) { log("refreshSim 异常: " + t); }
+    }
+
+    /**
+     * 读模式。v3.0 之前存的是两个 boolean（round / simbind），
+     * 这里做一次迁移，老用户升级后模式不会莫名变回「单号」。
+     */
+    private int loadMode() {
+        int m = sp.getInt("mode", -1);
+        if (m >= 0 && m <= 2) return m;
+        if (sp.getBoolean("simbind", false)) return MODE_SIMBIND;
+        if (sp.getBoolean("round", false)) return MODE_ROUND;
+        return MODE_SINGLE;
+    }
+
+    private void applyStatusBar() {
+        try {
+            getWindow().setStatusBarColor(UiKit.SURFACE);
+            getWindow().setNavigationBarColor(UiKit.SURFACE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                int f = getWindow().getDecorView().getSystemUiVisibility();
+                f &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                getWindow().getDecorView().setSystemUiVisibility(f);
+            }
+        } catch (Throwable ignore) {}
+    }
+
     private View buildErrorUi(Throwable t) {
         ScrollView sv = new ScrollView(this);
-        TextView tv = new TextView(this);
-        tv.setTextSize(11f);
-        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        sv.setBackgroundColor(UiKit.SURFACE);
+        TextView tv = k.mono(11f, UiKit.ERROR);
+        int p = k.dp(16);
+        tv.setPadding(p, p, p, p);
         tv.setText("UI 构建失败（请把下面内容反馈给开发）：\n\n" + t + "\n\n" +
                 android.util.Log.getStackTraceString(t));
         sv.addView(tv);
         return sv;
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if (HangupService.isEnabled(MainActivity.this)) log("无障碍服务: 已开启 ✓");
-        refreshSim();
-    }
-
-    // ---- 全局崩溃兜底：先打 logcat，再由系统默认处理 ----
     static {
         final Thread.UncaughtExceptionHandler def = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
@@ -123,129 +228,256 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ================================================================= UI（深色卡片式）
+    private int dp(int v) { return k.dp(v); }
+
+    private LinearLayout.LayoutParams mt(int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(topDp);
+        return lp;
+    }
+
+    // ================================================================= UI 组装
 
     private View buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(C_BG);
-        int p = dp(12);
-        root.setPadding(p, p, p, p);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(UiKit.SURFACE);
 
-        addTitle(root, "自动拨号", "填号码 → 设次数/时长/间隔 → 开始，到点自动挂断");
-        root.addView(tag("号码1（单号码/轮流/双卡模式都用它）"));
-        etPhone1 = styledEdit(sp.getString("phone1", ""), 1f, "必填");
-        root.addView(etPhone1, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(tag("号码2（双卡模式 = 给 SIM2 拨的号；留空则只打号码1）"));
-        etPhone2 = styledEdit(sp.getString("phone2", ""), 1f, "选填");
-        root.addView(etPhone2, new LinearLayout.LayoutParams(-1, -2));
+        ScrollView page = new ScrollView(this);
+        page.setFillViewport(true);
+        page.setBackgroundColor(UiKit.SURFACE);
 
-        tvSimInfo = new TextView(this);
-        tvSimInfo.setTextSize(11.5f);
-        tvSimInfo.setTextColor(C_SUB);
-        tvSimInfo.setPadding(dp(2), dp(6), dp(2), dp(6));
-        root.addView(tvSimInfo);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        // 底部留出操作栏高度，否则最后一张卡片会被 dock 压住
+        col.setPadding(dp(20), dp(14), dp(20), dp(DOCK_H));
+        page.addView(col, new ScrollView.LayoutParams(-1, -2));
 
-        LinearLayout rSim = row();
-        rSim.addView(styledBtn("刷新卡", C_ACCENT, new View.OnClickListener(){ public void onClick(View v){ buzz(); refreshSim(); }}));
-        rSim.addView(styledBtn("开无障碍", C_ACCENT, new View.OnClickListener(){ public void onClick(View v){ buzz(); openAccessibilitySettings(); }}));
-        root.addView(rSim);
+        col.addView(buildHeader());
+        col.addView(buildModeSelector());
+        col.addView(buildCardNumbers());
+        col.addView(buildCardParams());
+        col.addView(buildCardRun());
+        col.addView(buildCardLog());
 
-        LinearLayout r2 = row();
-        r2.addView(numBox("次数", etTimes = styledEdit(String.valueOf(sp.getInt("times", 10)), 1f, null), 1f));
-        r2.addView(numBox("通话(秒)", etTalk = styledEdit(String.valueOf(sp.getInt("talk", 10)), 1f, null), 1f));
-        r2.addView(numBox("间隔(秒)", etGap = styledEdit(String.valueOf(sp.getInt("gap", 10)), 1f, null), 1f));
-        root.addView(r2);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(buildDock(), dockLp());
+        return root;
+    }
 
-        cbAutoHangup = styledCheck(sp.getBoolean("autohangup", true), "到点自动挂断");
-        root.addView(cbAutoHangup);
-        cbRound = styledCheck(sp.getBoolean("round", true), "两个号码轮流打（号码1 → 号码2 → …）");
-        root.addView(cbRound);
-        cbSimBind = styledCheck(sp.getBoolean("simbind", false), "双卡绑定轮流：SIM1 拨号码1、SIM2 拨号码2");
-        root.addView(cbSimBind);
+    private FrameLayout.LayoutParams dockLp() {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2);
+        lp.gravity = Gravity.BOTTOM;
+        return lp;
+    }
 
-        LinearLayout r3 = row();
-        btnStart  = styledBtn("开始", C_GO, new View.OnClickListener(){ public void onClick(View v){ buzz(); startDial(); }});
-        btnStop   = styledBtn("停止", C_STOP, new View.OnClickListener(){ public void onClick(View v){ buzz(); stopDial(); }});
-        btnHangup = styledBtn("挂断", C_WARN, new View.OnClickListener(){ public void onClick(View v){ buzz(); hangup(); }});
-        r3.addView(btnStart); r3.addView(btnStop); r3.addView(btnHangup);
-        root.addView(r3);
+    /** 顶栏：大标题 + 版本副标题 + 无障碍状态药丸 */
+    private LinearLayout buildHeader() {
+        LinearLayout head = k.row();
+        head.setGravity(Gravity.TOP);
 
-        tvStatus = new TextView(this);
-        tvStatus.setTextSize(12.5f);
-        tvStatus.setTextColor(C_ACCENT);
-        tvStatus.setPadding(dp(2), dp(6), dp(2), dp(2));
-        root.addView(tvStatus);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(k.h1("ModemTest"));
+        String v = verName.length() > 0 ? "v" + verName + " · " : "";
+        col.addView(k.tag(v + "modem 拨号 / 自动挂断"));
 
-        addTitle(root, "ping 时延", "多目标 · 实时时延与丢包");
-        LinearLayout r5 = row();
-        final EditText etPing = styledEdit("223.5.5.5", 1f, "目标 IP / 域名");
-        r5.addView(etPing);
-        r5.addView(styledBtn("添加", C_ACCENT, new View.OnClickListener(){ public void onClick(View v){
-            String s = etPing.getText().toString().trim();
-            if (s.isEmpty()) { status("先填目标地址"); buzz(60); return; }
-            if (hasTarget(s)) { status("已在列表：" + s); buzz(60); return; }
-            pingTargets.add(new PingTarget(s)); refreshPingView();
-            status("已添加 " + s); buzz();
-        }}));
-        root.addView(r5);
-        LinearLayout r5b = row();
-        btnPingStart = styledBtn("开始", C_GO, new View.OnClickListener(){ public void onClick(View v){ buzz(); startPing(); }});
-        btnPingStop  = styledBtn("停止", C_STOP, new View.OnClickListener(){ public void onClick(View v){ buzz(); stopPing(); }});
-        r5b.addView(btnPingStart); r5b.addView(btnPingStop);
-        root.addView(r5b);
+        tvA11y = k.chip("无障碍 检测中", UiKit.ON_SURFACE_VAR);
+        tvA11y.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                openAccessibilitySettings();
+            }
+        });
+        k.spread(head, col, tvA11y);
+        return head;
+    }
 
-        tvPingResult = new TextView(this);
-        tvPingResult.setTextSize(11.5f);
-        tvPingResult.setTypeface(Typeface.MONOSPACE);
-        tvPingResult.setTextColor(C_TEXT);
-        tvPingResult.setBackgroundDrawable(round(C_FIELD, dp(10)));
-        tvPingResult.setPadding(dp(10), dp(10), dp(10), dp(10));
-        root.addView(tvPingResult);
+    /** 拨号模式：三段互斥选择器 */
+    private LinearLayout buildModeSelector() {
+        segMode = new UiKit.Segmented(this, k,
+                new String[]{"单号", "轮流", "双卡"}, modeIndex);
+        segMode.setOnSegment(new UiKit.OnSegment() {
+            public void onSegment(int i) {
+                buzz();
+                modeIndex = i;
+                applyModeUi();
+                sp.edit().putInt("mode", modeIndex).apply();
+            }
+        });
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setLayoutParams(mt(16));
+        wrap.addView(segMode, new LinearLayout.LayoutParams(-1, dp(48)));
+        return wrap;
+    }
 
-        addTitle(root, "运行日志", "拨号 / 挂断 / 权限 / 异常");
-        tvLog = new TextView(this);
-        tvLog.setTextSize(10.5f);
-        tvLog.setTypeface(Typeface.MONOSPACE);
-        tvLog.setTextColor(C_TEXT);
+    private LinearLayout buildCardNumbers() {
+        LinearLayout c = k.card();
+        k.cardTitle(c, "号码", "单号只用号码1；轮流与双卡需要两个号码");
+
+        etPhone1 = k.phoneInput(sp.getString("phone1", ""), "必填");
+        c.addView(k.field("号码 1", etPhone1));
+
+        etPhone2 = k.phoneInput(sp.getString("phone2", ""), "双卡/轮流模式必填");
+        c.addView(k.field("号码 2", etPhone2));
+
+        LinearLayout r = k.row();
+        r.setLayoutParams(mt(14));
+        tvSimInfo = k.tag("SIM: 检测中…");
+        tvSimInfo.setLineSpacing(dp(3), 1f);
+        k.spread(r, tvSimInfo, k.textButton("刷新卡", new View.OnClickListener() {
+            public void onClick(View v) { buzz(); refreshSim(); }
+        }));
+        c.addView(r);
+
+        applyModeUi();
+        return c;
+    }
+
+    private LinearLayout buildCardParams() {
+        LinearLayout c = k.card();
+        k.cardTitle(c, "参数", "每号码 N 通 · 通话 N 秒 · 间隔 N 秒");
+
+        etTimes = k.numberInput(prefNum("times", 10), "10");
+        etTalk  = k.numberInput(prefNum("talk", 10), "10");
+        etGap   = k.numberInput(prefNum("gap", 10), "10");
+
+        LinearLayout r = k.row();
+        r.setLayoutParams(mt(12));
+
+        LinearLayout b1 = k.field("次数", etTimes);
+        LinearLayout b2 = k.field("通话秒", etTalk);
+        LinearLayout b3 = k.field("间隔秒", etGap);
+
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams l3 = new LinearLayout.LayoutParams(0, -2, 1f);
+        l2.leftMargin = dp(10);
+        l3.leftMargin = dp(10);
+        r.addView(b1, l1);
+        r.addView(b2, l2);
+        r.addView(b3, l3);
+        c.addView(r);
+
+        swAutoHangup = k.switchView(sp.getBoolean("autohangup", true));
+        LinearLayout.LayoutParams slp = mt(6);
+        c.addView(k.switchRow("到点自动挂断", swAutoHangup), slp);
+        return c;
+    }
+
+    private LinearLayout buildCardRun() {
+        LinearLayout c = k.card();
+
+        LinearLayout head = k.row();
+        TextView title = k.tag("执行", UiKit.ON_SURFACE);
+        title.setTextSize(15f);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        tvStatus = k.tag("待开始");
+        k.spread(head, title, tvStatus);
+        c.addView(head);
+
+        LinearLayout pr = k.row();
+        pr.setLayoutParams(mt(14));
+        tvProgressLabel = k.tag("还没有开始");
+        tvProgressNum = k.tag("0 / 0", UiKit.PRIMARY);
+        tvProgressNum.setTextSize(14f);
+        tvProgressNum.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        k.spread(pr, tvProgressLabel, tvProgressNum);
+        c.addView(pr);
+
+        pbProgress = new UiKit.M3Progress(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, dp(8));
+        plp.topMargin = dp(10);
+        c.addView(pbProgress, plp);
+        return c;
+    }
+
+    private LinearLayout buildCardLog() {
+        LinearLayout c = k.card();
+
+        LinearLayout head = k.row();
+        TextView title = k.tag("运行日志", UiKit.ON_SURFACE);
+        title.setTextSize(15f);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        LinearLayout btns = k.row();
+        btns.addView(k.textButton("清空", new View.OnClickListener() {
+            public void onClick(View v) { buzz(); tvLog.setText(""); }
+        }));
+        btns.addView(k.textButton("复制", new View.OnClickListener() {
+            public void onClick(View v) { buzz(); copyLog(); }
+        }));
+        k.spread(head, title, btns);
+        c.addView(head);
+
+        LinearLayout well = k.well(150);
+        tvLog = k.mono(10.5f, UiKit.ON_SURFACE_VAR);
+        tvLog.setLineSpacing(dp(2), 1f);
         tvLog.setMovementMethod(new ScrollingMovementMethod());
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundDrawable(round(C_FIELD, dp(10)));
-        sv.setPadding(dp(8), dp(8), dp(8), dp(8));
-        sv.addView(tvLog);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(220));
-        lp.topMargin = dp(2);
-        root.addView(sv, lp);
-
-        // 整页可滚动
-        ScrollView page = new ScrollView(this);
-        page.setBackgroundColor(C_BG);
-        page.addView(root);
-        return page;
+        sv.addView(tvLog, new ScrollView.LayoutParams(-1, -2));
+        well.addView(sv, new LinearLayout.LayoutParams(-1, -1));
+        c.addView(well);
+        return c;
     }
 
-    private LinearLayout row() {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        return r;
+    /** 底部固定操作栏：挂断 + 开始/停止 */
+    private LinearLayout buildDock() {
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setBackgroundColor(UiKit.SURFACE);
+        dock.setPadding(dp(20), dp(8), dp(20), dp(20));
+
+        // 与内容区之间的细分隔线
+        View line = new View(this);
+        line.setBackgroundColor(UiKit.OUTLINE_VAR);
+        LinearLayout.LayoutParams llp =
+                new LinearLayout.LayoutParams(-1, Math.max(1, k.dp(0.7f)));
+        llp.bottomMargin = dp(10);
+        dock.addView(line, llp);
+
+        LinearLayout r = k.row();
+        fabHangup = k.button("挂断", UiKit.PRIMARY_CONTAINER, UiKit.ON_PRIMARY_CONTAINER, 56, 18);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        fabHangup.setLayoutParams(flp);
+        fabHangup.setTextSize(12f);
+        fabHangup.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { buzz(); hangup(); }
+        });
+        r.addView(fabHangup);
+
+        btnMain = k.button("开始", UiKit.PRIMARY, UiKit.ON_PRIMARY, 56);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(56), 1f);
+        mlp.leftMargin = dp(10);
+        btnMain.setLayoutParams(mlp);
+        btnMain.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                if (dialing) stopDial(); else startDial();
+            }
+        });
+        r.addView(btnMain);
+        dock.addView(r);
+        return dock;
     }
 
+    /** 模式切换后要联动的地方：号码2 是否可编辑、提示文案 */
+    private void applyModeUi() {
+        if (etPhone2 == null) return;
+        boolean needTwo = modeIndex != MODE_SINGLE;
+        etPhone2.setEnabled(needTwo);
+        etPhone2.setAlpha(needTwo ? 1f : 0.45f);
+    }
 
-    /** 数字输入小格：标签在上、输入框在下 */
-    private LinearLayout numBox(String label, EditText et, float w) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        TextView lb = new TextView(this);
-        lb.setText(label);
-        lb.setTextSize(11f);
-        lb.setTextColor(C_SUB);
-        lb.setPadding(dp(2), dp(2), dp(2), dp(2));
-        box.addView(lb);
-        et.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        box.addView(et);
-        box.setLayoutParams(new LinearLayout.LayoutParams(0, -2, w));
-        return box;
+    private void copyLog() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            String txt = tvLog.getText().toString();
+            if (txt.length() == 0) { toast("日志为空"); return; }
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ModemTest log", txt));
+                toast("日志已复制（" + txt.length() + " 字）");
+            }
+        } catch (Throwable t) { toast("复制失败: " + t.getClass().getSimpleName()); }
     }
 
     private void openAccessibilitySettings() {
@@ -256,12 +488,19 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { log("打不开辅助功能设置: " + t); }
     }
 
+    private void refreshA11yChip() {
+        if (tvA11y == null) return;
+        boolean on = HangupService.isEnabled(MainActivity.this);
+        k.chipStyle(tvA11y, on ? "无障碍 已开" : "无障碍 未开",
+                on ? UiKit.OK : UiKit.TERTIARY);
+    }
+
     // ================================================================= 双卡探测
     private void refreshSim() {
         simHandles.clear();
         simLabels.clear();
         TelecomManager tcm = (TelecomManager) getSystemService(TELECOM_SERVICE);
-        if (tcm == null) { tvSimInfo.setText("SIM: 读不到 TelecomManager"); return; }
+        if (tcm == null) { setSimInfo("SIM: 读不到 TelecomManager", true); return; }
         try {
             List<PhoneAccountHandle> handles = tcm.getCallCapablePhoneAccounts();
             if (handles != null) {
@@ -298,30 +537,36 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignore) {}
         if (simHandles.isEmpty()) {
-            tvSimInfo.setText("未发现可拨号 SIM（需要电话权限，可点「刷新卡」）。" +
-                    (sub.isEmpty() ? "" : "\n系统里的卡: " + sub));
+            setSimInfo("未发现可拨号 SIM（需要电话权限，可点「刷新卡」）" +
+                    (sub.isEmpty() ? "" : "\n系统里的卡: " + sub), true);
         } else {
-            tvSimInfo.setText("可拨号卡: " + simLabels.toString() + (sub.isEmpty() ? "" : "\n系统卡: " + sub));
+            setSimInfo("可拨号卡: " + simLabels.toString() + (sub.isEmpty() ? "" : "\n系统卡: " + sub), false);
         }
     }
 
-    // ================================================================= 1 自动拨号
+    private void setSimInfo(String s, boolean bad) {
+        if (tvSimInfo == null) return;
+        tvSimInfo.setText(s);
+        tvSimInfo.setTextColor(bad ? UiKit.TERTIARY : UiKit.ON_SURFACE_VAR);
+    }
+
+    // ================================================================= 自动拨号
     private void startDial() {
         if (dialing) { toast("正在拨号中"); return; }
         phone1 = etPhone1.getText().toString().trim();
         phone2 = etPhone2.getText().toString().trim();
-        final boolean simBind = cbSimBind.isChecked();
 
-        if (simBind) {
-            if (phone1.isEmpty() || phone2.isEmpty()) { toast("双卡绑定模式：号码1、号码2 都要填"); return; }
+        if (modeIndex == MODE_SIMBIND) {
+            if (phone1.isEmpty() || phone2.isEmpty()) { toast("双卡模式：号码1、号码2 都要填"); return; }
             if (simHandles.size() < 2) {
                 toast("只找到 " + simHandles.size() + " 张可拨号卡，需要两张");
-                log("✗ 双卡绑定不可用：可拨号卡 " + simHandles.size() + " 个（点「刷新卡」）");
+                log("✗ 双卡模式不可用：可拨号卡 " + simHandles.size() + " 个（点「刷新卡」）");
                 return;
             }
+        } else if (modeIndex == MODE_ROUND) {
+            if (phone1.isEmpty() || phone2.isEmpty()) { toast("轮流模式：两个号码都要填"); return; }
         } else {
             if (phone1.isEmpty()) { toast("号码1 必填"); return; }
-            if (phone2.isEmpty() && cbRound.isChecked()) { toast("轮流打需要两个号码"); return; }
         }
         try {
             dialTotal = Integer.parseInt(etTimes.getText().toString().trim());
@@ -331,38 +576,41 @@ public class MainActivity extends Activity {
         if (dialTotal <= 0) { toast("次数要 > 0"); return; }
         if (talkMs < 1000) { toast("通话时长至少 1 秒"); return; }
 
-        sp.edit()
-          .putString("phone1", phone1).putString("phone2", phone2)
-          .putInt("times", dialTotal)
-          .putInt("talk", (int) (talkMs / 1000)).putInt("gap", (int) (gapMs / 1000))
-          .putBoolean("autohangup", cbAutoHangup.isChecked())
-          .putBoolean("round", cbRound.isChecked())
-          .putBoolean("simbind", cbSimBind.isChecked()).apply();
+        // 解析成功说明这组参数是合法的，落盘（onPause 也会存，这里存一份解析后的规范值）
+        saveInputs();
 
         dialing = true;
         dialIndex = 0; count1 = 0; count2 = 0; roundIdx = 0;
+        totalCalls = (modeIndex == MODE_SINGLE) ? dialTotal : dialTotal * 2;
+
         log("===== 开始 =====");
-        if (simBind) {
-            log("模式: 双卡绑定轮流 | " + simLabels.get(0) + "→号码1 " + phone1
+        if (modeIndex == MODE_SIMBIND) {
+            log("模式: 双卡绑定 | " + simLabels.get(0) + "→号码1 " + phone1
                     + " | " + simLabels.get(1) + "→号码2 " + phone2);
+        } else if (modeIndex == MODE_ROUND) {
+            log("模式: 轮流拨打 | 号码1 " + phone1 + " → 号码2 " + phone2);
         } else {
-            log("号码1: " + phone1 + "  号码2: " + (phone2.isEmpty() ? "(无)" : phone2));
-            log("模式: " + (cbRound.isChecked() && !phone2.isEmpty() ? "轮流拨打" : "只打号码1"));
+            log("模式: 单号 | " + phone1);
         }
         log("每号 " + dialTotal + " 通 | 通话 " + (talkMs / 1000) + "s + 间隔 " + (gapMs / 1000) + "s");
         if (!HangupService.isEnabled(MainActivity.this)) {
-            log("⚠ 无障碍未开启 → 到点无法自动挂断（点「开无障碍」）");
+            log("⚠ 无障碍未开启 → 到点无法自动挂断（点右上角药丸）");
+            toast("无障碍未开启，到点可能挂不断");
         }
+        refreshA11yChip();
+        applyMainButton();
+        status("准备拨号…");
         dialNext();
     }
 
     private void finishDial() {
         dialing = false;
-        status("全部完成（" + count1 + " / " + count2 + "）");
+        applyMainButton();
+        status("全部完成");
+        tvProgressLabel.setText("全部完成");
         log("===== 结束：共拨 " + (count1 + count2) + " 通 =====");
     }
 
-    /** 周期 = 通话 talkMs + 间隔 gapMs，从拨号那一刻起算 */
     private void dialNext() {
         if (!dialing) return;
 
@@ -370,8 +618,7 @@ public class MainActivity extends Activity {
         final String who;
         final PhoneAccountHandle handle;
 
-        if (cbSimBind.isChecked()) {
-            // 双卡绑定：roundIdx==0 → SIM1+号码1；==1 → SIM2+号码2
+        if (modeIndex == MODE_SIMBIND) {
             if (count1 >= dialTotal && count2 >= dialTotal) { finishDial(); return; }
             if (roundIdx == 0 && count1 < dialTotal) {
                 handle = simHandles.get(0); who = simLabels.get(0) + "→号码1"; number = phone1;
@@ -383,41 +630,38 @@ public class MainActivity extends Activity {
                 handle = simHandles.get(0); who = simLabels.get(0) + "→号码1"; number = phone1;
                 count1++; roundIdx = 1;
             } else { finishDial(); return; }
+        } else if (modeIndex == MODE_ROUND) {
+            handle = null;
+            if (roundIdx == 0 && count1 < dialTotal) {
+                number = phone1; who = "号码1"; count1++; roundIdx = 1;
+            } else if (count2 < dialTotal) {
+                number = phone2; who = "号码2"; count2++; roundIdx = 0;
+            } else if (count1 < dialTotal) {
+                number = phone1; who = "号码1"; count1++; roundIdx = 1;
+            } else { finishDial(); return; }
         } else {
             handle = null;
-            boolean two = cbRound.isChecked() && !phone2.isEmpty();
-            if (!two) {
-                if (count1 >= dialTotal) { finishDial(); return; }
-                number = phone1; who = "号码1"; count1++;
-            } else {
-                if (roundIdx == 0 && count1 < dialTotal) {
-                    number = phone1; who = "号码1"; count1++; roundIdx = 1;
-                } else if (count2 < dialTotal) {
-                    number = phone2; who = "号码2"; count2++; roundIdx = 0;
-                } else if (count1 < dialTotal) {
-                    number = phone1; who = "号码1"; count1++; roundIdx = 1;
-                } else { finishDial(); return; }
-            }
+            if (count1 >= dialTotal) { finishDial(); return; }
+            number = phone1; who = "号码1"; count1++;
         }
 
         dialIndex++;
-        status("拨打 " + who + " → " + number + "（第 " + dialIndex + " 通）");
+        status("拨打中 " + dialIndex + "/" + totalCalls);
+        tvProgressLabel.setText("第 " + dialIndex + " 通进行中");
         log("[" + dialIndex + "] " + who + " -> " + number + (handle != null ? "  (指定卡)" : ""));
         try {
             placeCall(number, handle);
         } catch (Exception e) {
             log("拨打失败: " + e);
-            status("拨打失败: " + e.getMessage());
+            status("拨打失败");
             dialing = false;
+            applyMainButton();
             return;
         }
         ui.postDelayed(new Runnable(){ public void run(){ hangup(); }}, talkMs);
         ui.postDelayed(new Runnable(){ public void run(){ dialNext(); }}, talkMs + gapMs);
     }
 
-    /**
-     * 拨号：handle != null → placeCall 指定 SIM；否则 ACTION_CALL（默认卡）
-     */
     private void placeCall(String number, PhoneAccountHandle handle) {
         Uri uri = Uri.fromParts("tel", number, null);
         if (handle != null) {
@@ -437,16 +681,19 @@ public class MainActivity extends Activity {
     private void stopDial() {
         if (!dialing) { toast("没有在进行"); return; }
         dialing = false;
-        status("已手动停止（" + count1 + " / " + count2 + "）");
+        applyMainButton();
+        status("已手动停止");
+        tvProgressLabel.setText("已停止");
         log("手动停止（已拨 " + count1 + " / " + count2 + "）");
         hangup();
     }
 
     /**
      * 挂断四级兜底：endCall() → ITelephony 反射 → getITelephony 反射 → 无障碍点击
+     * （本版只实现 endCall + 无障碍两路，另外两路在无系统权限时不可用且会拉长失败时间）
      */
     private void hangup() {
-        if (!cbAutoHangup.isChecked()) return;
+        if (!swAutoHangup.isChecked()) return;
         new Thread(new Runnable(){ public void run(){
             String tried = "";
             try {
@@ -461,8 +708,9 @@ public class MainActivity extends Activity {
             }
             if (!HangupService.isEnabled(MainActivity.this)) {
                 log("挂断失败：" + tried.trim() + " 均不可用");
-                log("  → 点「开无障碍」打开辅助功能里的 ModemTest");
+                log("  → 点右上角「无障碍」药丸去开启");
                 status("挂断失败");
+                refreshA11yChip();
                 return;
             }
             log("走无障碍点击挂断按钮...");
@@ -474,111 +722,9 @@ public class MainActivity extends Activity {
         }}).start();
     }
 
-
-
-
-    // ================================================================= 3 ping
-    private boolean hasTarget(String host) {
-        for (PingTarget t : pingTargets) if (t.host.equals(host)) return true;
-        return false;
-    }
-
-    private void refreshPingView() {
-        StringBuilder sb = new StringBuilder();
-        for (PingTarget t : pingTargets) sb.append(t.line()).append('\n');
-        tvPingResult.setText(sb.toString());
-    }
-
-    private void startPing() {
-        if (pinging) { toast("ping 进行中"); return; }
-        if (pingTargets.isEmpty()) pingTargets.add(new PingTarget("223.5.5.5"));
-        pinging = true;
-        log("开始 ping: " + pingTargets.size() + " 个目标");
-        new Thread(new Runnable(){ public void run(){
-            while (pinging) {
-                for (PingTarget t : pingTargets) t.doPing();
-                ui.post(new Runnable(){ public void run(){ refreshPingView(); }});
-                try { Thread.sleep(1000); } catch (InterruptedException e) { break; }
-            }
-        }}).start();
-    }
-
-    private void stopPing() { pinging = false; log("停止 ping"); }
-
-    private static class PingTarget {
-        String host;
-        int sent = 0, recv = 0;
-        double min = -1, avg = -1, max = -1;
-        String lastErr = "";
-        final List<Double> curve = new ArrayList<>();
-        static final int CURVE_MAX = 30;
-
-        PingTarget(String h) { host = h; }
-
-        String line() {
-            String head = String.format(Locale.US, "%-16s", host.length() > 16 ? host.substring(0, 16) : host);
-            if (recv == 0 && lastErr.isEmpty()) return head + "等待中...";
-            if (recv == 0) return head + "不可达 (" + lastErr + ")";
-            double loss = 100.0 * (sent - recv) / sent;
-            return head + String.format(Locale.US, "avg %6.1f  max %6.1f  loss %5.1f%% (%d/%d) %s",
-                    avg, max, loss, recv, sent, sparkline());
-        }
-
-        String sparkline() {
-            if (curve.isEmpty()) return "";
-            double mn = Double.MAX_VALUE, mx = 0;
-            for (double d : curve) { mn = Math.min(mn, d); mx = Math.max(mx, d); }
-            double span = Math.max(mx - mn, 1.0);
-            String bars = "▁▂▃▄▅▆▇█";
-            StringBuilder sb = new StringBuilder();
-            int n = Math.min(curve.size(), 20);
-            for (int i = curve.size() - n; i < curve.size(); i++) {
-                int idx = (int) ((curve.get(i) - mn) / span * (bars.length() - 1));
-                sb.append(bars.charAt(Math.max(0, Math.min(bars.length() - 1, idx))));
-            }
-            return sb.toString();
-        }
-
-        void doPing() {
-            try {
-                Process p = Runtime.getRuntime().exec("ping -c 2 -W 2 " + host);
-                BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-                String l; List<Double> rtts = new ArrayList<>();
-                StringBuilder err = new StringBuilder();
-                while ((l = br.readLine()) != null) {
-                    if (l.contains("time=")) {
-                        int i = l.indexOf("time=");
-                        String s = l.substring(i + 5).split("[ ]+")[0].replace("ms", "").trim();
-                        try { rtts.add(Double.parseDouble(s)); } catch (Exception ignore) {}
-                    }
-                    if (l.toLowerCase().contains("unreachable") || l.toLowerCase().contains("unknown host")) {
-                        err.append(l).append(" ");
-                    }
-                }
-                p.waitFor();
-                sent += 2;
-                recv += rtts.size();
-                for (double d : rtts) {
-                    curve.add(d);
-                    if (curve.size() > CURVE_MAX) curve.remove(0);
-                    min = min < 0 ? d : Math.min(min, d);
-                    max = Math.max(max, d);
-                }
-                if (!rtts.isEmpty()) {
-                    double sum = 0; for (double d : rtts) sum += d;
-                    avg = avg < 0 ? sum / rtts.size() : (avg * 0.7 + (sum / rtts.size()) * 0.3);
-                } else if (err.length() > 0) {
-                    lastErr = err.toString().trim();
-                }
-            } catch (Exception e) {
-                lastErr = e.getClass().getSimpleName();
-            }
-        }
-    }
-
     // ================================================================= 权限
     private void askPermissions() {
-        List<String> need = new ArrayList<>();
+        List<String> need = new ArrayList<String>();
         for (String p : new String[]{
                 Manifest.permission.CALL_PHONE,
                 Manifest.permission.READ_PHONE_STATE,
@@ -604,43 +750,49 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================= 小工具
-    private String netTypeName(int t) {
-        switch (t) {
-            case TelephonyManager.NETWORK_TYPE_GPRS:
-            case TelephonyManager.NETWORK_TYPE_EDGE:
-            case TelephonyManager.NETWORK_TYPE_CDMA:
-            case TelephonyManager.NETWORK_TYPE_1xRTT: return "2G";
-            case TelephonyManager.NETWORK_TYPE_UMTS:
-            case TelephonyManager.NETWORK_TYPE_HSDPA:
-            case TelephonyManager.NETWORK_TYPE_HSUPA:
-            case TelephonyManager.NETWORK_TYPE_HSPA: return "3G WCDMA";
-            case TelephonyManager.NETWORK_TYPE_LTE: return "4G LTE";
-            case 20: return "5G NR";
-            default: return "type#" + t;
-        }
-    }
-
     private void log(final String s) {
         ui.post(new Runnable(){ public void run(){
+            if (tvLog == null) return;
             tvLog.append(s + "\n");
-            if (tvLog.getParent() instanceof ScrollView) {
-                ((ScrollView) tvLog.getParent()).fullScroll(View.FOCUS_DOWN);
+            View p = (View) tvLog.getParent();
+            if (p instanceof ScrollView) ((ScrollView) p).fullScroll(View.FOCUS_DOWN);
+        }});
+    }
+
+    /** 状态文字 + 进度条，一处统一刷新 */
+    private void status(final String s) {
+        ui.post(new Runnable(){ public void run(){
+            if (tvStatus != null) tvStatus.setText(s);
+            if (tvProgressNum != null) tvProgressNum.setText((count1 + count2) + " / " + totalCalls);
+            if (pbProgress != null) {
+                pbProgress.setRatio(totalCalls <= 0 ? 0f : (float) (count1 + count2) / totalCalls);
             }
         }});
     }
-    private void status(final String s) {
+
+    /** 主按钮在「开始 / 停止」两态间切换，配色跟着换 */
+    private void applyMainButton() {
+        if (btnMain == null) return;
+        if (dialing) {
+            btnMain.setText("停止");
+            btnMain.setTextColor(UiKit.ON_ERROR);
+            btnMain.setBackground(k.buttonBg(UiKit.ERROR));
+        } else {
+            btnMain.setText("开始");
+            btnMain.setTextColor(UiKit.ON_PRIMARY);
+            btnMain.setBackground(k.buttonBg(UiKit.PRIMARY));
+        }
+        if (fabHangup != null) fabHangup.setEnabled(true);
+    }
+
+    private void toast(final String s) {
         ui.post(new Runnable(){ public void run(){
-            tvStatus.setText(s);
-            // 按钮启用态跟随状态：拨号中禁止再点「开始」，非拨号时禁止「停止」
-            if (btnStart != null)  btnStart.setEnabled(!dialing);
-            if (btnStop != null)   btnStop.setEnabled(dialing);
-            if (btnHangup != null) btnHangup.setEnabled(true);
+            Toast.makeText(MainActivity.this, s, Toast.LENGTH_SHORT).show();
         }});
     }
-    private void toast(final String s) { ui.post(new Runnable(){ public void run(){ Toast.makeText(MainActivity.this, s, Toast.LENGTH_SHORT).show(); }}); }
 
-    /** 点击震动反馈（轻，20ms） */
     private void buzz() { buzz(20); }
+
     private void buzz(final int ms) {
         ui.post(new Runnable(){ public void run(){
             try {
@@ -649,162 +801,4 @@ public class MainActivity extends Activity {
             } catch (Throwable ignore) {}
         }});
     }
-
-    private EditText edit(String s, float w) {
-        EditText e = new EditText(this);
-        e.setText(s); e.setTextSize(13f);
-        e.setSingleLine(true);
-        e.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        return e;
-    }
-
-    private TextView section(String title) {
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(15f);
-        t.setPadding(0, dp(10), 0, dp(4));
-        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        return t;
-    }
-    private TextView label(String s, int w) {
-        TextView t = new TextView(this);
-        t.setText(s); t.setTextSize(13f); t.setGravity(android.view.Gravity.END);
-        t.setLayoutParams(new LinearLayout.LayoutParams(w, -2));
-        return t;
-    }
-    private Button btn(String s, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(s); b.setTextSize(13f);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        b.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        return b;
-    }
-    private LinearLayout.LayoutParams wrap(float w) { return new LinearLayout.LayoutParams(0, -2, w); }
-
-    // ---------- 深色主题工具 ----------
-    private static final int C_BG      = 0xFF12161C;
-    private static final int C_TEXT    = 0xFFE6EDF3;
-    private static final int C_SUB     = 0xFF8B98A5;
-    private static final int C_FIELD   = 0xFF222B36;
-    private static final int C_BORDER  = 0xFF2B3644;
-    private static final int C_ACCENT  = 0xFF2F81F7;
-    private static final int C_GO      = 0xFF238636;
-    private static final int C_STOP    = 0xFFDA3633;
-    private static final int C_WARN    = 0xFF9E6A03;
-
-    private GradientDrawable round(int fill, int radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setCornerRadius(radius);
-        d.setStroke(1, C_BORDER);
-        return d;
-    }
-
-    /** 深色输入框 */
-    private EditText styledEdit(String s, float w, String hint) {
-        EditText e = new EditText(this);
-        e.setText(s);
-        e.setTextColor(C_TEXT);
-        e.setHintTextColor(C_SUB);
-        e.setTextSize(14f);
-        if (hint != null) e.setHint(hint);
-        e.setSingleLine(true);
-        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_NORMAL
-                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        e.setFocusable(true);
-        e.setFocusableInTouchMode(true);
-        e.setClickable(true);
-        e.setBackgroundDrawable(round(C_FIELD, dp(10)));
-        int p = dp(12);
-        e.setPadding(p, p, p, p);
-        e.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        return e;
-    }
-
-    /** 彩色圆角按钮（带按压/禁用态） */
-    private Button styledBtn(String text, int color, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(0xFFFFFFFF);
-        b.setTextSize(14f);
-        b.setAllCaps(false);
-        b.setBackgroundDrawable(btnStates(color));
-        int p = dp(6);
-        b.setPadding(dp(10), p, dp(10), p);
-        b.setOnClickListener(l);
-        b.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        return b;
-    }
-
-    /** 按钮三态：正常 / 按下(变亮+缩一圈) / 禁用(变灰) */
-    private android.graphics.drawable.StateListDrawable btnStates(int color) {
-        int r = dp(10);
-        int pressed = blend(color, 0xFFFFFFFF, 0.25f);   // 按下变亮 25%
-        int disabled = 0xFF3D444D;                        // 禁用深灰
-
-        GradientDrawable n = new GradientDrawable(); n.setColor(color);     n.setCornerRadius(r);
-        GradientDrawable p = new GradientDrawable(); p.setColor(pressed);   p.setCornerRadius(r); p.setStroke(dp(2), 0x66FFFFFF);
-        GradientDrawable d = new GradientDrawable(); d.setColor(disabled);  d.setCornerRadius(r);
-
-        android.graphics.drawable.StateListDrawable sl = new android.graphics.drawable.StateListDrawable();
-        sl.addState(new int[]{-android.R.attr.state_enabled}, d);
-        sl.addState(new int[]{android.R.attr.state_pressed}, p);
-        sl.addState(new int[]{}, n);
-        return sl;
-    }
-
-    /** 两色按比例混合 */
-    private int blend(int a, int b, float t) {
-        int ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
-        int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
-        int r = (int) (ar + (br - ar) * t);
-        int g = (int) (ag + (bg - ag) * t);
-        int bl = (int) (ab + (bb - ab) * t);
-        return 0xFF000000 | (r << 16) | (g << 8) | bl;
-    }
-
-    /** 分区标题（带副标题） */
-    private void addTitle(LinearLayout root, String t, String sub) {
-        TextView tv = new TextView(this);
-        tv.setText(t);
-        tv.setTextSize(17f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(C_TEXT);
-        tv.setPadding(dp(2), dp(12), dp(2), 0);
-        root.addView(tv);
-        if (sub != null) {
-            TextView s2 = new TextView(this);
-            s2.setText(sub);
-            s2.setTextSize(11f);
-            s2.setTextColor(C_SUB);
-            s2.setPadding(dp(2), dp(1), dp(2), dp(6));
-            root.addView(s2);
-        }
-    }
-
-    /** 小号灰字标签 */
-    private TextView tag(String t) {
-        TextView tv = new TextView(this);
-        tv.setText(t);
-        tv.setTextSize(12f);
-        tv.setTextColor(C_SUB);
-        tv.setPadding(dp(2), dp(4), dp(2), dp(3));
-        return tv;
-    }
-
-    /** CheckBox 着色（内部 new，返回新对象） */
-    private CheckBox styledCheck(boolean checked, String text) {
-        CheckBox cb = new CheckBox(this);
-        cb.setChecked(checked);
-        cb.setText(text);
-        cb.setTextSize(13f);
-        cb.setTextColor(C_TEXT);
-        cb.setPadding(dp(4), dp(5), dp(4), dp(5));
-        return cb;
-    }
-
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
 }

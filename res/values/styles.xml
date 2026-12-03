@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      应用主题。
+
+      为什么要自定义而不用 Theme.DeviceDefault.NoActionBar：
+      直接套系统主题时，状态栏颜色和图标明暗由系统主题决定 —— 实测（android-15 模拟器）
+      状态栏留成浅灰底 + 深色图标，setStatusBarColor() 也压不住，跟整页深色打架。
+      这里在资源层把 window 的四个颜色和两个 light 标志一次性钉死，运行时不用再猜。
+    -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#141218</item>
+        <item name="android:colorBackground">#141218</item>
+        <item name="android:statusBarColor">#141218</item>
+        <item name="android:navigationBarColor">#141218</item>
+        <!-- 深底必须配浅色图标；这两个 false 是关键，漏了就出浅底深字 -->
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

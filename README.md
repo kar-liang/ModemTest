@@ -1,13 +1,15 @@
 # ModemTest
 
-面向芯片 modem 测试的 Android 日常工具：**自动拨号**、**双卡轮流拨打**、**到点自动挂断**。
+面向芯片 modem 测试的 Android 日常工具：**自动拨号**、**双卡轮流拨打**、**到点自动挂断**，
+以及 **v3.2 新增的网络自动化测试**（飞行模式 / 搜网 / SIM 停用 / 制式切换）。
 无需 root，普通应用权限即可运行。
 
 - 包名：`com.example.modemtest`
 - minSdk 26（Android 8.0）/ targetSdk 30（Android 11）
-- 已验证可运行：Android 8 ~ 14（v2.8 真机验证）
-- v3.0 为 Material 3 Expressive 界面重做 + 移除 ping 模块：**已完成编译与模拟器（android-15）验收，尚未真机回归**
+- 已验证可运行：Android 8 ~ 14（v2.8 真机验证）；v3.2 在 Android 16 / SuperLead CHAL1X 上完整跑通
+- v3.0 为 Material 3 Expressive 界面重做 + 移除 ping 模块
 - v3.1 起所有输入自动落盘（退出/切后台即保存，重启自动恢复）
+- v3.2 新增网络自动化测试，不需要电脑、不需要 adb、不需要插线
 
 ---
 
@@ -68,7 +70,58 @@
 
 ---
 
-## 构建
+## 网络自动化测试（v3.2）
+
+主界面点「网络测试」进入。功能等价于 PC 端的 `AndroidNetTest`，但全部跑在设备内——
+原来靠电脑 `adb shell uiautomator dump + input tap` 干的活，改成无障碍服务直接读控件树、
+`dispatchGesture` 注入点击。**不插线、不装 adb、不需要 root。**
+
+### 四项测试
+
+| 项 | 做什么 | 判据 |
+|---|---|---|
+| 飞行模式开关 | 开 → 保持 N 秒 → 关 → 保持 N 秒 | `Settings.Global.airplane_mode_on` |
+| 搜网 | 关掉「自动选择网络」，等运营商列表出来 | 列表非空；记录耗时与运营商个数 |
+| SIM 停用 / 启用 | 点开关 → 确认弹窗 → 走完启用引导 → 等 SIM 就绪 | `TelephonyManager.getSimState()` |
+| 首选网络类型 | 逐项切 5G / LTE / 3G / 2G，切完回读校验 | 详情页回显值 |
+
+参数：总轮数、项间间隔、搜网超时、飞行模式开关保持时间、被测卡（双卡 / SIM1 / SIM2）、
+只在勾选的制式之间切换。全部自动保存。
+
+结果写 JSON 到 `Android/data/com.example.modemtest/files/reports/`，含每步耗时、结果、
+失败原因、运营商列表与参数快照。界面「打开报告目录」直达。
+
+### 首次安装必须做一次（否则飞行模式走慢路径）
+
+```bash
+adb shell pm grant com.example.modemtest android.permission.WRITE_SECURE_SETTINGS
+```
+
+有这个权限：飞行模式直接写 `Settings.Global`，毫秒级完成。
+没这个权限：自动退回「用无障碍点系统设置页的开关」，能用，但慢且受 ROM 干扰。
+
+### 为什么不用「点设置页里的开关」实现飞行模式
+
+这台 ROM（Android 16）把无障碍树裁掉了整行 Switch：一页 97 个节点里 `checkable` 为 0，
+连「飞行模式」这行文字都读不到，同一屏用 `uiautomator` 却能看见。
+直写 `Settings.Global` 绕开整个界面，既快又不依赖 ROM 长什么样。
+
+### 制式能力按机型自动记录
+
+不同测试机支持的制式不一样（CHAL1X 只有 LTE/3G/2G，没有 5G 选项）。
+第一次在某机型上跑到制式选项页时，程序把真实存在的制式记到
+`SharedPreferences` 的 `caps_<MODEL>` 里，界面据此把不存在的制式置灰。
+换一台 5G 机器，界面自动放开 5G，**不需要改代码**。
+
+### 已知限制
+
+- 必须开无障碍服务；测试期间会被切到系统设置页，**不要锁屏**（页面会自动拉起，但息屏会中断）。
+- 搜网耗时 100~125s，超时默认 150s，别调太低。
+- 部分 ROM 的无障碍树裁得比较狠（本机就是），读不到 Switch 控件时靠「文本行 + 右侧坐标」点击兜底，
+  换 ROM 可能需要微调 `A11y.clickSwitch` 里的 0.87 屏宽系数。
+- 界面右上角的红色「Not Verified」水印是设备系统加的，与本应用无关。
+
+---
 
 不需要 Android Studio、不需要 Gradle。两条构建链，产物都是 `out/ModemTest.apk`：
 
@@ -134,7 +187,10 @@ python3 make_icon.py     # 输出 mdpi ~ xxxhdpi 五个密度
 ├── src/com/example/modemtest/
 │   ├── MainActivity.java    业务：拨号调度 / 挂断兜底 / 双卡探测 / 权限
 │   ├── UiKit.java           长相：M3 色阶 / 卡片 / pill 按钮 / Segmented / 自绘进度条
-│   └── HangupService.java   无障碍挂断服务
+│   ├── HangupService.java   无障碍服务（挂断 + 给网络测试提供控件树）
+│   ├── A11y.java            控件树操作层：找节点 / 点开关 / 滚动 / 等页面
+│   ├── NetTestEngine.java   网络测试引擎：四项测试 + 报告
+│   └── NetTestActivity.java 网络测试界面
 ├── res/
 │   ├── mipmap-*/ic_launcher.png
 │   ├── values/strings.xml
@@ -176,6 +232,7 @@ M3 的 Segmented Button 和圆角进度条在 AOSP 里没有可直接用的实�
 
 | 版本 | 变更 |
 |---|---|
+| **v3.2** | **网络自动化测试**：新增 `A11y`（控件树操作）/`NetTestEngine`（四项测试）/`NetTestActivity`（界面）；飞行模式直写 Settings（需 adb grant，无权限自动降级为点界面）；制式能力按机型自动记录并过滤；权限 6 → 7 条（+ WRITE_SECURE_SETTINGS） |
 | **v3.1** | **配置自动保存**：`onPause` 时落盘全部输入（原来只在点「开始」时存，填完直接退出就丢了）；参数改存字符串、保留原样输入；启动时在日志里回显「已载入上次配置」；兼容 v3.0 及更早存的整型数据 |
 | **v3.0** | **Material 3 Expressive 界面 + 移除 ping**：pill 按钮 / 24dp 卡片 / 三段互斥模式选择器 / 底部固定操作栏；自绘 `Segmented`、`M3Progress`、`M3Switch`；拨号模式从两个可同时勾选的 CheckBox 改为互斥选择（原组合「轮流+双卡」是非法态）；权限 8 → 6 条 |
 | v2.9 | UI 重构：代码拆成 `UiKit` + `MainActivity`；五大分区改卡片；状态栏同色；电话/数字键盘；拨号进度条、无障碍状态灯；日志可清空 / 复制 |

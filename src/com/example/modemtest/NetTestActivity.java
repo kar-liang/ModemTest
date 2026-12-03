@@ -1,0 +1,789 @@
+package com.example.modemtest;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 网络自动化测试页面。
+ *
+ * 引擎状态放在 {@link Holder} 静态持有：测试过程中必然会被切到系统设置页
+ * （要读那个窗口的控件树），Activity 会进后台、可能被回收。回来后必须能重新
+ * 接上正在跑的测试并看到之前的日志，否则「跑着跑着界面变空白」比不跑还糟。
+ */
+public class NetTestActivity extends Activity implements NetTestEngine.Listener {
+
+    private static final String PREF = "nettest";
+    private static final int LOG_MAX = 500;
+
+    // ------------------------------------------------------------ 跨重建状态
+
+    static final class Holder {
+        static NetTestEngine engine;
+        static final List<String> logs = new ArrayList<String>();
+        static final List<NetTestEngine.Step> steps = new ArrayList<NetTestEngine.Step>();
+        static int done = 0, total = 0;
+        static String lastLabel = "";
+        static String reportPath = null;
+        static NetTestActivity ui = null;
+
+        static void log(String s) {
+            logs.add(s);
+            while (logs.size() > LOG_MAX) logs.remove(0);
+            final NetTestActivity a = ui;
+            if (a != null) a.appendLog(s);
+        }
+
+        static boolean running() {
+            return engine != null && engine.running();
+        }
+    }
+
+    private UiKit k;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private EditText etCycles, etGap, etScan, etPrefWait, etOnHold, etOffHold;
+    private UiKit.Segmented segSim;
+    private UiKit.M3Switch swAirplane, swSearch, swSim, swPrefs;
+    private final List<TextView> prefChips = new ArrayList<TextView>();
+    private final List<String> prefSelected = new ArrayList<String>();
+
+    private TextView btnRun, tvProgressLabel, tvProgressNum, tvLog, tvA11y, tvResult;
+    private UiKit.M3Progress pbProgress;
+    private ScrollView svLog;
+    private ScrollView svPage;
+    private SharedPreferences sp;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        // 测试要跑几分钟并且必然离开本页面，屏幕不能灭
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        k = new UiKit(this);
+        applyStatusBar();
+        setContentView(buildUi());
+        restoreInputs();
+        Holder.ui = this;
+        replayState();
+        refreshA11yChip();
+
+        // 恢复输入后必须把页面拉回顶部：apply() 依次 setText 时最后处理的输入框
+        // 会把自己的 requestRectangleOnScreen 顶上去，结果一进页面看到的是
+        // 「飞行开保持」那几行、标题和返回按钮都被滚走了。
+        ui.post(new Runnable() {
+            public void run() {
+                if (svPage != null) {
+                    svPage.scrollTo(0, 0);
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Holder.ui = this;
+        refreshA11yChip();
+        applyRunButton();
+    }
+
+    @Override
+    protected void onPause() {
+        saveInputs();
+        Holder.ui = null;
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Holder.ui == this) Holder.ui = null;
+        super.onDestroy();
+    }
+
+    private void applyStatusBar() {
+        try {
+            getWindow().setStatusBarColor(UiKit.SURFACE);
+            getWindow().setNavigationBarColor(UiKit.SURFACE);
+            getWindow().getDecorView().setSystemUiVisibility(0);
+        } catch (Throwable ignore) { }
+    }
+
+    // ============================================================ 布局
+
+    private View buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(UiKit.SURFACE);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        svPage = sv;
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = k.dp(16);
+        col.setPadding(pad, k.dp(12), pad, k.dp(40));
+        sv.addView(col, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+
+        col.addView(buildHeader());
+        col.addView(buildCardParams());
+        col.addView(buildCardItems());
+        col.addView(buildCardRun());
+        col.addView(buildCardLog());
+
+        // 让根容器抢走初始焦点：否则第一个 EditText 自动获焦，
+        // ScrollView 会为把它滚进可视区而把页面顶到中间，进来看到的不是标题
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        return root;
+    }
+
+    private LinearLayout buildHeader() {
+        LinearLayout row = k.row();
+        TextView back = k.button("←", 0, UiKit.ON_SURFACE_VAR, 40, 999);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(k.dp(48), k.dp(40));
+        back.setLayoutParams(blp);
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                finish();
+            }
+        });
+        row.addView(back);
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        tlp.leftMargin = k.dp(12);
+        titles.setLayoutParams(tlp);
+
+        TextView t = new TextView(this);
+        t.setText("网络测试");
+        t.setTextSize(22f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(UiKit.ON_SURFACE);
+        titles.addView(t);
+
+        TextView sub = new TextView(this);
+        // 显示机型：制式能力是按机型记的，换测试机时这里一眼能看出识别到的是哪台
+        sub.setText(android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE);
+        sub.setTextSize(11.5f);
+        sub.setTextColor(UiKit.ON_SURFACE_VAR);
+        titles.addView(sub);
+        row.addView(titles);
+
+        tvA11y = k.chip("无障碍 未开", UiKit.ERROR);
+        tvA11y.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                openAccessibility();
+            }
+        });
+        row.addView(tvA11y);
+        return row;
+    }
+
+    private LinearLayout buildCardParams() {
+        LinearLayout card = k.card();
+        k.cardTitle(card, "参数", "改完退出即保存，下次原样恢复");
+
+        LinearLayout r1 = k.row();
+        etCycles = k.numberInput("", "1");
+        etGap = k.numberInput("", "3");
+        k.addCell(r1, k.field("总轮数", etCycles));
+        k.addCell(r1, k.field("项间间隔 (s)", etGap));
+        card.addView(r1);
+
+        LinearLayout r2 = k.row();
+        etScan = k.numberInput("", "150");
+        etPrefWait = k.numberInput("", "10");
+        k.addCell(r2, k.field("搜网超时 (s)", etScan));
+        k.addCell(r2, k.field("制式预算 (s)", etPrefWait));
+        card.addView(r2);
+
+        LinearLayout r3 = k.row();
+        etOnHold = k.numberInput("", "3");
+        etOffHold = k.numberInput("", "6");
+        k.addCell(r3, k.field("飞行开保持 (s)", etOnHold));
+        k.addCell(r3, k.field("飞行关保持 (s)", etOffHold));
+        card.addView(r3);
+
+        TextView hint = k.tag("搜网扫完实测 100~125s，超时别低于 150。"
+                + "飞行模式保持时间太短，紧接的搜网会被系统直接拒绝。");
+        hint.setPadding(0, k.dp(10), 0, 0);
+        card.addView(hint);
+
+        TextView lbl = k.tag("被测卡");
+        lbl.setPadding(0, k.dp(14), 0, k.dp(6));
+        card.addView(lbl);
+        segSim = new UiKit.Segmented(this, k, new String[]{"双卡", "SIM1", "SIM2"}, 0);
+        card.addView(segSim);
+        return card;
+    }
+
+    private LinearLayout buildCardItems() {
+        LinearLayout card = k.card();
+        k.cardTitle(card, "测试项", "没勾的不执行");
+
+        swAirplane = k.switchView(true);
+        card.addView(itemRow("飞行模式开关", "开 → 保持 → 关 → 保持", swAirplane));
+
+        swSearch = k.switchView(true);
+        card.addView(itemRow("搜网", "关自动选网，统计运营商数量", swSearch));
+
+        swSim = k.switchView(true);
+        card.addView(itemRow("SIM 停用 / 启用", "点开关 + 走完启用引导", swSim));
+
+        swPrefs = k.switchView(false);
+        card.addView(itemRow("首选网络类型", "逐项切换并校验回显值", swPrefs));
+
+        // 制式多选：没勾的制式不会被切换
+        TextView lbl = k.tag("只在勾选的制式之间切换");
+        lbl.setPadding(k.dp(2), k.dp(14), 0, k.dp(8));
+        card.addView(lbl);
+
+        LinearLayout chips = k.row();
+        String[] types = {NetTestEngine.PREF_5G, NetTestEngine.PREF_LTE,
+                NetTestEngine.PREF_3G, NetTestEngine.PREF_2G};
+        for (final String type : types) {
+            final TextView chip = new TextView(this);
+            chip.setText(shortName(type));
+            chip.setTextSize(13f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(k.dp(14), k.dp(9), k.dp(14), k.dp(9));
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    buzz();
+                    if (!supported(type)) {
+                        toast(android.os.Build.MODEL + " 的设置里没有 "
+                                + shortName(type) + " 选项，该制式跳过");
+                        return;
+                    }
+                    if (prefSelected.contains(type)) prefSelected.remove(type);
+                    else prefSelected.add(type);
+                    paintChips();
+                }
+            });
+            chips.addView(chip, new LinearLayout.LayoutParams(0, -2, 1f));
+            prefChips.add(chip);
+        }
+        card.addView(chips);
+        paintChips();
+        return card;
+    }
+
+    /**
+     * 「左标题 + 右开关」一行。
+     *
+     * 开关必须包在 FrameLayout 里再放进 row：M3Switch.onMeasure 里直接
+     * setMeasuredDimension(trackW, trackH)，无视父给的 spec，放在水平
+     * LinearLayout 里会把整行高度拉成 32dp，左边两行文字的第二行就被裁掉半截。
+     */
+    private LinearLayout itemRow(String title, String sub, View control) {
+        LinearLayout row = k.row();
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setPadding(0, k.dp(9), 0, k.dp(9));
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(14.5f);
+        t.setTextColor(UiKit.ON_SURFACE);
+        t.setIncludeFontPadding(false);
+        left.addView(t, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextSize(11.5f);
+        s.setTextColor(UiKit.ON_SURFACE_VAR);
+        s.setIncludeFontPadding(false);
+        s.setPadding(0, k.dp(4), 0, 0);
+        left.addView(s, new LinearLayout.LayoutParams(-1, -2));
+
+        FrameLayout box = new FrameLayout(this);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL);
+        box.addView(control, blp);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
+        rlp.leftMargin = k.dp(12);
+        row.addView(box, rlp);
+        return row;
+    }
+
+    private LinearLayout buildCardRun() {
+        LinearLayout card = k.card();
+        k.cardTitle(card, "运行", null);
+
+        btnRun = k.button("开始测试", UiKit.PRIMARY, UiKit.ON_PRIMARY, 52);
+        btnRun.setLayoutParams(new LinearLayout.LayoutParams(-1, k.dp(52)));
+        btnRun.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                if (Holder.running()) stopTest();
+                else startTest();
+            }
+        });
+        card.addView(btnRun);
+
+        LinearLayout pr = k.row();
+        tvProgressLabel = k.tag("待开始");
+        tvProgressNum = k.tag("0 / 0");
+        k.spread(pr, tvProgressLabel, tvProgressNum);
+        LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
+        prlp.topMargin = k.dp(14);
+        pr.setLayoutParams(prlp);
+        card.addView(pr);
+
+        pbProgress = new UiKit.M3Progress(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, k.dp(8));
+        plp.topMargin = k.dp(8);
+        pbProgress.setLayoutParams(plp);
+        card.addView(pbProgress);
+
+        tvResult = k.tag("");
+        tvResult.setPadding(0, k.dp(12), 0, 0);
+        card.addView(tvResult);
+
+        LinearLayout actions = k.row();
+        TextView openDir = k.textButton("打开报告目录", new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                openReportDir();
+            }
+        });
+        actions.addView(openDir);
+        TextView reset = k.textButton("恢复默认", new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                resetDefaults();
+            }
+        });
+        actions.addView(reset);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = k.dp(4);
+        actions.setLayoutParams(alp);
+        card.addView(actions);
+        return card;
+    }
+
+    private LinearLayout buildCardLog() {
+        LinearLayout card = k.card();
+        LinearLayout head = k.row();
+        TextView t = new TextView(this);
+        t.setText("日志");
+        t.setTextSize(15f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(UiKit.ON_SURFACE);
+        k.spread(head, t, k.textButton("清空", new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                Holder.logs.clear();
+                tvLog.setText("");
+            }
+        }));
+        card.addView(head);
+
+        svLog = new ScrollView(this);
+        svLog.setBackgroundColor(UiKit.SURFACE_LOWEST);
+        tvLog = k.mono(11.5f, UiKit.ON_SURFACE_VAR);
+        tvLog.setTextIsSelectable(true);
+        tvLog.setPadding(k.dp(12), k.dp(10), k.dp(12), k.dp(10));
+        svLog.addView(tvLog, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, k.dp(260));
+        lp.topMargin = k.dp(10);
+        svLog.setLayoutParams(lp);
+        card.addView(svLog);
+        return card;
+    }
+
+    // ============================================================ 入参
+
+    private int num(EditText et, int def, int min, int max) {
+        try {
+            String s = et.getText().toString().trim();
+            if (s.length() == 0) return def;
+            int v = Integer.parseInt(s);
+            return Math.max(min, Math.min(max, v));
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private NetTestEngine.Params collect() {
+        NetTestEngine.Params p = new NetTestEngine.Params();
+        p.cycles = num(etCycles, 1, 1, 99);
+        p.gapMs = num(etGap, 3, 0, 600) * 1000;
+        p.scanTimeoutMs = num(etScan, 150, 30, 600) * 1000;
+        p.prefSettleMs = num(etPrefWait, 10, 3, 120) * 1000;
+        p.onHoldMs = num(etOnHold, 3, 0, 60) * 1000;
+        p.offHoldMs = num(etOffHold, 6, 0, 60) * 1000;
+        p.tAirplane = swAirplane.isChecked();
+        p.tSearch = swSearch.isChecked();
+        p.tSim = swSim.isChecked();
+        p.tPrefs = swPrefs.isChecked();
+        p.simIndex = segSim.getSelected();
+        p.prefTypes = new ArrayList<String>(prefSelected);
+        return p;
+    }
+
+    private void apply(NetTestEngine.Params p) {
+        etCycles.setText(String.valueOf(p.cycles));
+        etGap.setText(String.valueOf(p.gapMs / 1000));
+        etScan.setText(String.valueOf(p.scanTimeoutMs / 1000));
+        etPrefWait.setText(String.valueOf(p.prefSettleMs / 1000));
+        etOnHold.setText(String.valueOf(p.onHoldMs / 1000));
+        etOffHold.setText(String.valueOf(p.offHoldMs / 1000));
+        swAirplane.setChecked(p.tAirplane);
+        swSearch.setChecked(p.tSearch);
+        swSim.setChecked(p.tSim);
+        swPrefs.setChecked(p.tPrefs);
+        segSim.select(p.simIndex);
+        prefSelected.clear();
+        for (String t : p.prefTypes) {
+            // 本机不支持的制式不留在选中列表里，否则界面显示"没选"但引擎还在跑它
+            if (supported(t)) prefSelected.add(t);
+        }
+        paintChips();
+    }
+
+    private NetTestEngine.Params defaults() {
+        NetTestEngine.Params p = new NetTestEngine.Params();
+        p.prefTypes.add(NetTestEngine.PREF_5G);
+        p.prefTypes.add(NetTestEngine.PREF_LTE);
+        return p;
+    }
+
+    private void restoreInputs() {
+        NetTestEngine.Params p = defaults();
+        try {
+            p.cycles = sp.getInt("cycles", p.cycles);
+            p.gapMs = sp.getInt("gap", p.gapMs);
+            p.scanTimeoutMs = sp.getInt("scan", p.scanTimeoutMs);
+            p.prefSettleMs = sp.getInt("prefw", p.prefSettleMs);
+            p.onHoldMs = sp.getInt("onhold", p.onHoldMs);
+            p.offHoldMs = sp.getInt("offhold", p.offHoldMs);
+            p.tAirplane = sp.getBoolean("t_airplane", p.tAirplane);
+            p.tSearch = sp.getBoolean("t_search", p.tSearch);
+            p.tSim = sp.getBoolean("t_sim", p.tSim);
+            p.tPrefs = sp.getBoolean("t_prefs", p.tPrefs);
+            p.simIndex = sp.getInt("sim_index", p.simIndex);
+            String types = sp.getString("pref_types", "");
+            if (types != null && types.length() > 0) {
+                p.prefTypes.clear();
+                for (String s : types.split(",")) {
+                    if (s.length() > 0) p.prefTypes.add(s);
+                }
+            }
+        } catch (Throwable ignore) { }
+        apply(p);
+    }
+
+    private void saveInputs() {
+        try {
+            NetTestEngine.Params p = collect();
+            SharedPreferences.Editor e = sp.edit();
+            e.putInt("cycles", p.cycles);
+            e.putInt("gap", p.gapMs);
+            e.putInt("scan", p.scanTimeoutMs);
+            e.putInt("prefw", p.prefSettleMs);
+            e.putInt("onhold", p.onHoldMs);
+            e.putInt("offhold", p.offHoldMs);
+            e.putBoolean("t_airplane", p.tAirplane);
+            e.putBoolean("t_search", p.tSearch);
+            e.putBoolean("t_sim", p.tSim);
+            e.putBoolean("t_prefs", p.tPrefs);
+            e.putInt("sim_index", p.simIndex);
+            StringBuilder sb = new StringBuilder();
+            for (String s : p.prefTypes) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(s);
+            }
+            e.putString("pref_types", sb.toString());
+            e.apply();
+        } catch (Throwable ignore) { }
+    }
+
+    private void resetDefaults() {
+        apply(defaults());
+        toast("已恢复默认");
+    }
+
+    // ============================================================ 跑
+
+    private boolean a11yRetried = false;
+
+    private void startTest() {
+        // 服务绑定是异步的，刚进页面/刚重装完时可能还没连上。
+        // 这里给一次 1.5s 的宽限，而不是立刻把用户踢到无障碍设置页。
+        if (!A11y.ready()) {
+            if (!a11yRetried) {
+                a11yRetried = true;
+                toast("正在连接无障碍服务…");
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        startTest();
+                    }
+                }, 1500);
+                return;
+            }
+            a11yRetried = false;
+            toast("无障碍服务未连接，请先开启");
+            openAccessibility();
+            return;
+        }
+        a11yRetried = false;
+        NetTestEngine.Params p = collect();
+        if (!p.tAirplane && !p.tSearch && !p.tSim && !p.tPrefs) {
+            toast("至少勾选一个测试项");
+            return;
+        }
+        if (p.tPrefs && p.prefTypes.isEmpty()) {
+            toast("勾选了首选网络类型，但没选制式");
+            return;
+        }
+        hideKeyboard();
+        saveInputs();
+
+        Holder.logs.clear();
+        Holder.steps.clear();
+        Holder.done = 0;
+        Holder.total = Math.max(p.stepCount(), 1);
+        Holder.lastLabel = "";
+        Holder.reportPath = null;
+        Holder.logs.add("准备开始 —— 请勿锁屏，测试期间会自动切到系统设置页");
+        tvLog.setText(joinLogs());
+        tvResult.setText("");
+
+        Holder.engine = new NetTestEngine(this, p, this);
+        Holder.engine.start();
+        applyRunButton();
+        updateProgress(0, Holder.total, "启动中");
+    }
+
+    private void stopTest() {
+        NetTestEngine e = Holder.engine;
+        if (e == null) return;
+        e.stop();
+        btnRun.setText("正在停止…");
+        btnRun.setEnabled(false);
+    }
+
+    private void applyRunButton() {
+        if (btnRun == null) return;
+        boolean running = Holder.running();
+        btnRun.setEnabled(true);
+        btnRun.setText(running ? "停止" : "开始测试");
+        btnRun.setBackground(k.buttonBg(running ? UiKit.TERTIARY : UiKit.PRIMARY));
+        btnRun.setTextColor(running ? UiKit.ON_ERROR : UiKit.ON_PRIMARY);
+    }
+
+    private void replayState() {
+        tvLog.setText(joinLogs());
+        if (svLog != null) {
+            svLog.post(new Runnable() {
+                public void run() {
+                    svLog.fullScroll(View.FOCUS_DOWN);
+                }
+            });
+        }
+        updateProgress(Holder.done, Holder.total, Holder.lastLabel);
+        if (!Holder.running() && Holder.reportPath != null) {
+            tvResult.setText("报告：" + Holder.reportPath);
+        }
+        applyRunButton();
+    }
+
+    private String joinLogs() {
+        StringBuilder sb = new StringBuilder();
+        for (String s : Holder.logs) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    // ============================================================ 回调
+
+    @Override
+    public void onLog(String line) {
+        Holder.log(line);
+    }
+
+    private void appendLog(String line) {
+        if (tvLog == null) return;
+        ui.post(new Runnable() {
+            public void run() {
+                tvLog.setText(joinLogs());
+                if (svLog != null) svLog.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    @Override
+    public void onStep(NetTestEngine.Step s) {
+        Holder.steps.add(s);
+    }
+
+    @Override
+    public void onProgress(final int done, final int total, final String label) {
+        Holder.done = done;
+        Holder.total = total;
+        Holder.lastLabel = label;
+        ui.post(new Runnable() {
+            public void run() {
+                updateProgress(done, total, label);
+            }
+        });
+    }
+
+    private void updateProgress(int done, int total, String label) {
+        if (tvProgressLabel == null) return;
+        tvProgressLabel.setText(label == null || label.length() == 0 ? "待开始" : label);
+        tvProgressNum.setText(done + " / " + total);
+        if (pbProgress != null) {
+            pbProgress.setRatio(total <= 0 ? 0f : Math.min(1f, done * 1f / total));
+        }
+    }
+
+    @Override
+    public void onFinished(final String reportPath, final int pass, final int fail,
+                           final boolean stopped) {
+        Holder.reportPath = reportPath;
+        ui.post(new Runnable() {
+            public void run() {
+                applyRunButton();
+                tvResult.setText((stopped ? "已停止" : "完成")
+                        + " · 通过 " + pass + " · 失败 " + fail
+                        + (reportPath == null ? "" : "\n报告：" + reportPath));
+                toast(stopped ? "已停止" : ("完成：通过 " + pass + "，失败 " + fail));
+            }
+        });
+    }
+
+    // ============================================================ 杂项
+
+    /** 本机型已记录支持的制式（"5G,LTE,3G"）；空串 = 还没探测过，全部可选 */
+    private String caps() {
+        try {
+            return sp.getString(NetTestEngine.capsKey(), "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private boolean supported(String type) {
+        String c = caps();
+        if (c.length() == 0) return true;      // 未知就先全放开，跑一次就知道
+        String key = type.startsWith("5G") ? "5G"
+                : type.startsWith("LTE") ? "LTE"
+                : type.startsWith("3G") ? "3G" : "2G";
+        return c.contains(key);
+    }
+
+    private void paintChips() {
+        for (TextView chip : prefChips) {
+            String type = fullName(chip.getText().toString());
+            boolean sup = supported(type);
+            boolean on = prefSelected.contains(type) && sup;
+            chip.setEnabled(sup);
+            chip.setTextColor(sup
+                    ? (on ? UiKit.ON_PRIMARY_CONTAINER : UiKit.ON_SURFACE_VAR)
+                    : UiKit.OUTLINE);
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setCornerRadius(k.dp(14));
+            g.setColor(on ? UiKit.PRIMARY_CONTAINER : UiKit.SURFACE_HIGH);
+            if (!sup) g.setStroke(k.dp(1), UiKit.OUTLINE_VAR);
+            chip.setBackground(g);
+            chip.setAlpha(sup ? 1f : 0.55f);
+        }
+    }
+
+    private static String shortName(String type) {
+        if (NetTestEngine.PREF_5G.equals(type)) return "5G";
+        return type;
+    }
+
+    private static String fullName(String shortName) {
+        if ("5G".equals(shortName)) return NetTestEngine.PREF_5G;
+        return shortName;
+    }
+
+    private void refreshA11yChip() {
+        boolean on = A11y.ready();
+        k.chipStyle(tvA11y, on ? "无障碍 已开" : "无障碍 未开",
+                on ? UiKit.OK : UiKit.ERROR);
+    }
+
+    private void openAccessibility() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("找到 ModemTest 并打开");
+        } catch (Throwable t) {
+            toast("打开无障碍设置失败");
+        }
+    }
+
+    private void openReportDir() {
+        try {
+            File dir = new NetTestEngine(this, collect(), this).reportDir();
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse("file://" + dir.getAbsolutePath()), "resource/folder");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("没有可打开文件管理器的应用，报告在："
+                    + getExternalFilesDir("reports"));
+        }
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager im = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            View f = getCurrentFocus();
+            if (im != null && f != null) im.hideSoftInputFromWindow(f.getWindowToken(), 0);
+        } catch (Throwable ignore) { }
+    }
+
+    private void toast(final String s) {
+        ui.post(new Runnable() {
+            public void run() {
+                android.widget.Toast.makeText(NetTestActivity.this, s,
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void buzz() {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator)
+                    getSystemService(VIBRATOR_SERVICE);
+            if (v != null) v.vibrate(18);
+        } catch (Throwable ignore) { }
+    }
+}

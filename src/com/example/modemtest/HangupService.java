@@ -37,6 +37,17 @@ public class HangupService extends AccessibilityService {
         return super.onUnbind(intent);
     }
 
+    /**
+     * 供网络测试引擎取控件树的入口。
+     *
+     * 网络自动化测试（NetTestEngine）和挂断共用同一个无障碍服务实例：
+     * 一个应用挂两个 AccessibilityService 会让用户在无障碍列表里看到两个开关，
+     * 开错一个就整段功能失效——自用工具没必要制造这种坑。
+     */
+    static AccessibilityService service() {
+        return sInstance;
+    }
+
     /** 服务是否已在系统设置里开启 */
     public static boolean isEnabled() {
         return sInstance != null;

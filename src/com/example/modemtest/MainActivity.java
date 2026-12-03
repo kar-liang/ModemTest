@@ -253,6 +253,7 @@ public class MainActivity extends Activity {
         page.addView(col, new ScrollView.LayoutParams(-1, -2));
 
         col.addView(buildHeader());
+        col.addView(buildNetTestEntry());
         col.addView(buildModeSelector());
         col.addView(buildCardNumbers());
         col.addView(buildCardParams());
@@ -290,6 +291,56 @@ public class MainActivity extends Activity {
         });
         k.spread(head, col, tvA11y);
         return head;
+    }
+
+    /**
+     * 网络自动化测试入口。
+     *
+     * 做成整卡片可点而不是小按钮：这是独立模块（飞行模式 / 搜网 / SIM 停用 /
+     * 制式切换），放在拨号设置上面，一眼能看到、也不至于抢占拨号主流程。
+     */
+    private LinearLayout buildNetTestEntry() {
+        LinearLayout card = k.card();
+        LinearLayout row = k.row();
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("网络测试");
+        title.setTextSize(15f);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+                android.graphics.Typeface.NORMAL));
+        title.setTextColor(UiKit.ON_SURFACE);
+        col.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("飞行模式 · 搜网 · SIM 停用 · 制式切换");
+        sub.setTextSize(11.5f);
+        sub.setTextColor(UiKit.ON_SURFACE_VAR);
+        sub.setPadding(0, dp(3), 0, 0);
+        col.addView(sub);
+
+        TextView arrow = new TextView(this);
+        arrow.setText("›");
+        arrow.setTextSize(22f);
+        arrow.setTextColor(UiKit.PRIMARY);
+        arrow.setPadding(dp(8), 0, dp(4), 0);
+
+        k.spread(row, col, arrow);
+        row.setBackground(k.buttonBg(0));   // 透明按下态，点哪都行
+        row.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                try {
+                    startActivity(new Intent(MainActivity.this, NetTestActivity.class));
+                } catch (Throwable t) {
+                    toast("打开网络测试失败：" + t);
+                }
+            }
+        });
+        card.addView(row);
+        return card;
     }
 
     /** 拨号模式：三段互斥选择器 */

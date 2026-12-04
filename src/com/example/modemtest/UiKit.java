@@ -534,6 +534,139 @@ final class UiKit {
         }
     }
 
+    // ============================================================ v3.3 双页结构组件
+
+    /** 状态主角卡：primary-container 填充，24dp 圆角，和普通卡片拉开层级。 */
+    LinearLayout heroCard() {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(PRIMARY_CONTAINER);
+        g.setCornerRadius(dp(24));
+        c.setBackground(g);
+        int p = dp(18);
+        c.setPadding(p, dp(12), p, dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(12);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    /** 底部导航回调。 */
+    interface OnNav {
+        void onNav(int index);
+    }
+
+    /**
+     * 两页共用的底部导航 dock（拨号测试 / 网络测试）。
+     *
+     * 返回的是整条底栏（surface 底 + 内嵌胶囊），调用方把它贴在 FrameLayout 底部即可。
+     * 选中项 primary-container 填充，未选中透明。
+     */
+    LinearLayout navDock(int selected, final OnNav listener) {
+        LinearLayout dock = new LinearLayout(a);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setBackgroundColor(SURFACE);
+        dock.setPadding(dp(20), dp(8), dp(20), dp(16));
+
+        LinearLayout pill = new LinearLayout(a);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(SURFACE_C);
+        bg.setCornerRadius(dp(999));
+        pill.setBackground(bg);
+        pill.setPadding(dp(6), dp(6), dp(6), dp(6));
+        dock.addView(pill, new LinearLayout.LayoutParams(-1, -2));
+
+        String[] icons = {"☎", "⌁"};
+        String[] labels = {"拨号测试", "网络测试"};
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean on = i == selected;
+            LinearLayout item = new LinearLayout(a);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            if (on) {
+                GradientDrawable ig = new GradientDrawable();
+                ig.setColor(PRIMARY_CONTAINER);
+                ig.setCornerRadius(dp(999));
+                item.setBackground(ig);
+            }
+            item.setClickable(true);
+            item.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { if (listener != null) listener.onNav(idx); }
+            });
+            TextView ic = new TextView(a);
+            ic.setText(icons[i]);
+            ic.setTextSize(16f);
+            ic.setGravity(Gravity.CENTER);
+            ic.setTextColor(on ? ON_PRIMARY_CONTAINER : ON_SURFACE_VAR);
+            item.addView(ic);
+            TextView lb = new TextView(a);
+            lb.setText(labels[i]);
+            lb.setTextSize(11f);
+            lb.setGravity(Gravity.CENTER);
+            lb.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            lb.setTextColor(on ? ON_PRIMARY_CONTAINER : ON_SURFACE_VAR);
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-2, -2);
+            llp.topMargin = dp(2);
+            item.addView(lb, llp);
+            pill.addView(item, new LinearLayout.LayoutParams(0, dp(54), 1f));
+        }
+        return dock;
+    }
+
+    /**
+     * 填充式数字块输入：surface-high 底、14dp 圆角、居中等宽数字。
+     * 和 outlined 的 {@link #numberInput} 并存，参数区用这个（平时是展示，点进去才编辑）。
+     */
+    EditText blockInput(String value, String hint) {
+        EditText e = new EditText(a);
+        e.setText(value == null ? "" : value);
+        e.setTextColor(ON_SURFACE);
+        e.setHintTextColor(blend(ON_SURFACE_VAR, SURFACE_HIGH, 0.32f));
+        e.setTextSize(16f);
+        if (hint != null) e.setHint(hint);
+        e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setGravity(Gravity.CENTER);
+        e.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(SURFACE_HIGH);
+        g.setCornerRadius(dp(14));
+        e.setBackground(g);
+        int pv = dp(12);
+        e.setPadding(dp(8), pv, dp(8), pv);
+        e.setMinHeight(dp(52));
+        e.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        return e;
+    }
+
+    /** 并排入口小卡（日志 / 报告），标题 + 一行小字说明。 */
+    LinearLayout entryCard(String title, String sub) {
+        LinearLayout c = new LinearLayout(a);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(SURFACE_C);
+        g.setCornerRadius(dp(18));
+        c.setBackground(g);
+        int p = dp(14);
+        c.setPadding(p, p, p, p);
+        TextView t = new TextView(a);
+        t.setText(title);
+        t.setTextSize(13.5f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(ON_SURFACE);
+        c.addView(t);
+        TextView s = new TextView(a);
+        s.setText(sub);
+        s.setTextSize(11f);
+        s.setTextColor(ON_SURFACE_VAR);
+        s.setPadding(0, dp(3), 0, 0);
+        c.addView(s);
+        return c;
+    }
+
     // ============================================================ 绘形工具
 
     static int blend(int a, int b, float t) {

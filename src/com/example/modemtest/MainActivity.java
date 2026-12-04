@@ -58,8 +58,8 @@ public class MainActivity extends Activity {
     private static final int MODE_ROUND   = 1;   // 号码1 / 号码2 交替
     private static final int MODE_SIMBIND = 2;   // SIM1→号码1，SIM2→号码2
 
-    /** 底部操作栏高度（dp），滚动内容要让出这块空间，否则最后一张卡片被压住 */
-    private static final int DOCK_H = 108;
+    /** 底部导航 dock 高度（dp），滚动内容要让出这块空间，否则最后一张卡片被压住 */
+    private static final int DOCK_H = 104;
 
     private UiKit k;
     private String verName = "";
@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     private UiKit.Segmented segMode, segSplit;
     private TextView btnMain, fabHangup, tvStatus, tvLog, tvSimInfo, tvA11y;
     private TextView tvProgressLabel, tvProgressNum;
+    private TextView tvHeroBig, tvHeroSub;
     private UiKit.M3Progress pbProgress;
     private SharedPreferences sp;
 
@@ -318,16 +319,29 @@ public class MainActivity extends Activity {
         page.addView(col, new ScrollView.LayoutParams(-1, -2));
 
         col.addView(buildHeader());
-        col.addView(buildNetTestEntry());
-        col.addView(buildModeSelector());
-        col.addView(buildCardNumbers());
-        col.addView(buildCardParams());
-        col.addView(buildCardRun());
+        col.addView(buildHero());
+        col.addView(buildConfigCard());
         col.addView(buildCardLog());
 
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(buildDock(), dockLp());
+        root.addView(buildNavDock(), dockLp());
         return root;
+    }
+
+    /** 底部导航 dock：拨号页选中，点「网络测试」跳页（不 finish 本页，拨号状态保留） */
+    private LinearLayout buildNavDock() {
+        return k.navDock(0, new UiKit.OnNav() {
+            public void onNav(int i) {
+                if (i == 0) return;
+                buzz();
+                try {
+                    startActivity(new Intent(MainActivity.this, NetTestActivity.class));
+                    overridePendingTransition(0, 0);
+                } catch (Throwable t) {
+                    toast("打开网络测试失败：" + t);
+                }
+            }
+        });
     }
 
     private FrameLayout.LayoutParams dockLp() {
@@ -343,9 +357,19 @@ public class MainActivity extends Activity {
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(k.h1("ModemTest"));
-        String v = verName.length() > 0 ? "v" + verName + " · " : "";
-        col.addView(k.tag(v + "modem 拨号 / 自动挂断"));
+        // 顶栏与网络测试页统一格式：标题 = 当前页功能名（22sp medium），副标题同格式
+        TextView t = new TextView(this);
+        t.setText("拨号测试");
+        t.setTextSize(22f);
+        t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        t.setTextColor(UiKit.ON_SURFACE);
+        col.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("ModemTest · " + android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE);
+        sub.setTextSize(11.5f);
+        sub.setTextColor(UiKit.ON_SURFACE_VAR);
+        col.addView(sub);
 
         tvA11y = k.chip("无障碍 检测中", UiKit.ON_SURFACE_VAR);
         tvA11y.setOnClickListener(new View.OnClickListener() {
@@ -356,56 +380,6 @@ public class MainActivity extends Activity {
         });
         k.spread(head, col, tvA11y);
         return head;
-    }
-
-    /**
-     * 网络自动化测试入口。
-     *
-     * 做成整卡片可点而不是小按钮：这是独立模块（飞行模式 / 搜网 / SIM 停用 /
-     * 制式切换），放在拨号设置上面，一眼能看到、也不至于抢占拨号主流程。
-     */
-    private LinearLayout buildNetTestEntry() {
-        LinearLayout card = k.card();
-        LinearLayout row = k.row();
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-
-        TextView title = new TextView(this);
-        title.setText("网络测试");
-        title.setTextSize(15f);
-        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
-                android.graphics.Typeface.NORMAL));
-        title.setTextColor(UiKit.ON_SURFACE);
-        col.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText("飞行模式 · 搜网 · SIM 停用 · 制式切换");
-        sub.setTextSize(11.5f);
-        sub.setTextColor(UiKit.ON_SURFACE_VAR);
-        sub.setPadding(0, dp(3), 0, 0);
-        col.addView(sub);
-
-        TextView arrow = new TextView(this);
-        arrow.setText("›");
-        arrow.setTextSize(22f);
-        arrow.setTextColor(UiKit.PRIMARY);
-        arrow.setPadding(dp(8), 0, dp(4), 0);
-
-        k.spread(row, col, arrow);
-        row.setBackground(k.buttonBg(0));   // 透明按下态，点哪都行
-        row.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                buzz();
-                try {
-                    startActivity(new Intent(MainActivity.this, NetTestActivity.class));
-                } catch (Throwable t) {
-                    toast("打开网络测试失败：" + t);
-                }
-            }
-        });
-        card.addView(row);
-        return card;
     }
 
     /** 拨号模式：三段互斥选择器 */
@@ -422,14 +396,32 @@ public class MainActivity extends Activity {
         });
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setLayoutParams(mt(16));
+        wrap.setLayoutParams(mt(4));
         wrap.addView(segMode, new LinearLayout.LayoutParams(-1, dp(48)));
         return wrap;
     }
 
-    private LinearLayout buildCardNumbers() {
+    /** 配置卡：模式 + 号码 + 参数 + 自动挂断，全页只有这一张配置卡 */
+    private LinearLayout buildConfigCard() {
         LinearLayout c = k.card();
-        k.cardTitle(c, "号码", "单号只用号码1；轮流与双卡需要两个号码");
+        k.cardTitle(c, "拨号配置", "改完自动保存，下次打开原样恢复");
+        c.addView(buildModeSelector());
+        sectionTag(c, "号码");
+        addNumbers(c);
+        sectionTag(c, "参数");
+        addParams(c);
+        return c;
+    }
+
+    private void sectionTag(LinearLayout c, String text) {
+        TextView t = k.tag(text, UiKit.ON_SURFACE);
+        t.setTextSize(13f);
+        t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        LinearLayout.LayoutParams lp = mt(16);
+        c.addView(t, lp);
+    }
+
+    private void addNumbers(LinearLayout c) {
 
         etPhone1 = k.phoneInput(sp.getString("phone1", ""), "必填");
         c.addView(k.field("号码 1", etPhone1));
@@ -447,7 +439,6 @@ public class MainActivity extends Activity {
         c.addView(r);
 
         applyModeUi();
-        return c;
     }
 
     /**
@@ -457,9 +448,7 @@ public class MainActivity extends Activity {
      * 做法是「统一 / 分开」两个形态共用同一块 paramHost，切换时整块重建而不是显隐两套
      * 输入框 —— 隐藏的那套会继续吃输入、也会在保存时参与写盘，容易出「看不见但生效」的怪事。
      */
-    private LinearLayout buildCardParams() {
-        LinearLayout c = k.card();
-        k.cardTitle(c, "参数", "每个号码可分别设 次数 / 通话秒 / 间隔秒");
+    private void addParams(LinearLayout c) {
 
         segSplit = new UiKit.Segmented(this, k,
                 new String[]{"统一设置", "分开设置"}, splitParams ? 1 : 0);
@@ -486,7 +475,6 @@ public class MainActivity extends Activity {
         swAutoHangup = k.switchView(sp.getBoolean("autohangup", true));
         LinearLayout.LayoutParams slp = mt(6);
         c.addView(k.switchRow("到点自动挂断", swAutoHangup), slp);
-        return c;
     }
 
     /** 把当前可见输入框里的文字收进缓存（重建输入框前调用，免得已填内容被清掉） */
@@ -535,9 +523,9 @@ public class MainActivity extends Activity {
             paramHost.addView(h, mt(idx == 0 ? 8 : 18));
         }
 
-        etTimes[idx] = k.numberInput(paramVal(pTimes, idx, "times"), "10");
-        etTalk[idx]  = k.numberInput(paramVal(pTalk, idx, "talk"), "10");
-        etGap[idx]   = k.numberInput(paramVal(pGap, idx, "gap"), "10");
+        etTimes[idx] = k.blockInput(paramVal(pTimes, idx, "times"), "10");
+        etTalk[idx]  = k.blockInput(paramVal(pTalk, idx, "talk"), "10");
+        etGap[idx]   = k.blockInput(paramVal(pGap, idx, "gap"), "10");
 
         LinearLayout b1 = k.field("次数", etTimes[idx]);
         LinearLayout b2 = k.field("通话秒", etTalk[idx]);
@@ -561,21 +549,40 @@ public class MainActivity extends Activity {
         return prefParam(base, idx, 10);
     }
 
-    private LinearLayout buildCardRun() {
-        LinearLayout c = k.card();
+    /**
+     * 状态 Hero：全页主角。状态标签 + 大号计数 + 当前 SIM/号码 + 进度，
+     * 开始/停止与挂断也放在这里（底部已经被导航 dock 占用）。
+     */
+    private LinearLayout buildHero() {
+        LinearLayout c = k.heroCard();
 
         LinearLayout head = k.row();
-        TextView title = k.tag("执行", UiKit.ON_SURFACE);
-        title.setTextSize(15f);
-        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
-        tvStatus = k.tag("待开始");
+        TextView title = k.tag("状态", UiKit.ON_PRIMARY_CONTAINER);
+        title.setTextSize(12f);
+        tvStatus = k.tag("待开始", UiKit.ON_PRIMARY_CONTAINER);
+        tvStatus.setTextSize(12f);
         k.spread(head, title, tvStatus);
         c.addView(head);
 
+        tvHeroBig = new TextView(this);
+        tvHeroBig.setText("第 0 / 0 通");
+        tvHeroBig.setTextSize(24f);
+        tvHeroBig.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        tvHeroBig.setTextColor(UiKit.ON_PRIMARY_CONTAINER);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(4);
+        c.addView(tvHeroBig, blp);
+
+        tvHeroSub = k.tag("—", UiKit.ON_PRIMARY_CONTAINER);
+        tvHeroSub.setTextSize(12.5f);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(-1, -2);
+        ulp.topMargin = dp(2);
+        c.addView(tvHeroSub, ulp);
+
         LinearLayout pr = k.row();
-        pr.setLayoutParams(mt(14));
-        tvProgressLabel = k.tag("还没有开始");
-        tvProgressNum = k.tag("0 / 0", UiKit.PRIMARY);
+        pr.setLayoutParams(mt(6));
+        tvProgressLabel = k.tag("还没有开始", UiKit.ON_PRIMARY_CONTAINER);
+        tvProgressNum = k.tag("0 / 0", UiKit.ON_PRIMARY_CONTAINER);
         tvProgressNum.setTextSize(14f);
         tvProgressNum.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
         k.spread(pr, tvProgressLabel, tvProgressNum);
@@ -583,8 +590,33 @@ public class MainActivity extends Activity {
 
         pbProgress = new UiKit.M3Progress(this);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, dp(8));
-        plp.topMargin = dp(10);
+        plp.topMargin = dp(6);
         c.addView(pbProgress, plp);
+
+        LinearLayout r = k.row();
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.topMargin = dp(10);
+        r.setLayoutParams(rlp);
+        fabHangup = k.button("挂断", UiKit.SURFACE_HIGH, UiKit.ON_SURFACE, 44);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(96), dp(44));
+        fabHangup.setLayoutParams(flp);
+        fabHangup.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { buzz(); hangup(); }
+        });
+        r.addView(fabHangup);
+
+        btnMain = k.button("开始", UiKit.PRIMARY, UiKit.ON_PRIMARY, 44);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        mlp.leftMargin = dp(10);
+        btnMain.setLayoutParams(mlp);
+        btnMain.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                if (dialing) stopDial(); else startDial();
+            }
+        });
+        r.addView(btnMain);
+        c.addView(r);
         return c;
     }
 
@@ -605,7 +637,7 @@ public class MainActivity extends Activity {
         k.spread(head, title, btns);
         c.addView(head);
 
-        LinearLayout well = k.well(150);
+        LinearLayout well = k.well(120);
         tvLog = k.mono(10.5f, UiKit.ON_SURFACE_VAR);
         tvLog.setLineSpacing(dp(2), 1f);
         tvLog.setMovementMethod(new ScrollingMovementMethod());
@@ -614,46 +646,6 @@ public class MainActivity extends Activity {
         well.addView(sv, new LinearLayout.LayoutParams(-1, -1));
         c.addView(well);
         return c;
-    }
-
-    /** 底部固定操作栏：挂断 + 开始/停止 */
-    private LinearLayout buildDock() {
-        LinearLayout dock = new LinearLayout(this);
-        dock.setOrientation(LinearLayout.VERTICAL);
-        dock.setBackgroundColor(UiKit.SURFACE);
-        dock.setPadding(dp(20), dp(8), dp(20), dp(20));
-
-        // 与内容区之间的细分隔线
-        View line = new View(this);
-        line.setBackgroundColor(UiKit.OUTLINE_VAR);
-        LinearLayout.LayoutParams llp =
-                new LinearLayout.LayoutParams(-1, Math.max(1, k.dp(0.7f)));
-        llp.bottomMargin = dp(10);
-        dock.addView(line, llp);
-
-        LinearLayout r = k.row();
-        fabHangup = k.button("挂断", UiKit.PRIMARY_CONTAINER, UiKit.ON_PRIMARY_CONTAINER, 56, 18);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        fabHangup.setLayoutParams(flp);
-        fabHangup.setTextSize(12f);
-        fabHangup.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { buzz(); hangup(); }
-        });
-        r.addView(fabHangup);
-
-        btnMain = k.button("开始", UiKit.PRIMARY, UiKit.ON_PRIMARY, 56);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(56), 1f);
-        mlp.leftMargin = dp(10);
-        btnMain.setLayoutParams(mlp);
-        btnMain.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                buzz();
-                if (dialing) stopDial(); else startDial();
-            }
-        });
-        r.addView(btnMain);
-        dock.addView(r);
-        return dock;
     }
 
     /** 模式切换后要联动的地方：号码2 是否可编辑、参数区形态 */
@@ -892,6 +884,7 @@ public class MainActivity extends Activity {
         dialIndex++;
         status("拨打中 " + dialIndex + "/" + totalCalls);
         tvProgressLabel.setText("第 " + dialIndex + " 通进行中");
+        if (tvHeroSub != null) tvHeroSub.setText(who + " · " + number);
         log("[" + dialIndex + "] " + who + " -> " + number + (handle != null ? "  (指定卡)" : ""));
         try {
             placeCall(number, handle);
@@ -1010,6 +1003,7 @@ public class MainActivity extends Activity {
     private void status(final String s) {
         ui.post(new Runnable(){ public void run(){
             if (tvStatus != null) tvStatus.setText(s);
+            if (tvHeroBig != null) tvHeroBig.setText("第 " + (count1 + count2) + " / " + totalCalls + " 通");
             if (tvProgressNum != null) tvProgressNum.setText((count1 + count2) + " / " + totalCalls);
             if (pbProgress != null) {
                 pbProgress.setRatio(totalCalls <= 0 ? 0f : (float) (count1 + count2) / totalCalls);

@@ -68,6 +68,9 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
     private final List<String> prefSelected = new ArrayList<String>();
 
     private TextView btnRun, tvProgressLabel, tvProgressNum, tvLog, tvA11y, tvResult;
+    private TextView tvHeroState;
+    private final TextView[] itemStatus = new TextView[4];
+    private LinearLayout logCard;
     private UiKit.M3Progress pbProgress;
     private ScrollView svLog;
     private ScrollView svPage;
@@ -141,15 +144,35 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = k.dp(16);
-        col.setPadding(pad, k.dp(12), pad, k.dp(40));
+        col.setPadding(pad, k.dp(12), pad, k.dp(112));
         sv.addView(col, new FrameLayout.LayoutParams(-1, -2));
         root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
         col.addView(buildHeader());
-        col.addView(buildCardParams());
+        col.addView(buildHero());
         col.addView(buildCardItems());
-        col.addView(buildCardRun());
-        col.addView(buildCardLog());
+        col.addView(buildCardParams());
+        col.addView(buildEntryRow());
+        logCard = buildCardLog();
+        logCard.setVisibility(View.GONE);
+        col.addView(logCard);
+
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(-1, -2);
+        nlp.gravity = Gravity.BOTTOM;
+        root.addView(k.navDock(1, new UiKit.OnNav() {
+            public void onNav(int i) {
+                if (i == 1) return;
+                buzz();
+                try {
+                    Intent it = new Intent(NetTestActivity.this, MainActivity.class);
+                    it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    startActivity(it);
+                    overridePendingTransition(0, 0);
+                } catch (Throwable t) {
+                    toast("切回拨号测试失败：" + t);
+                }
+            }
+        }), nlp);
 
         // 让根容器抢走初始焦点：否则第一个 EditText 自动获焦，
         // ScrollView 会为把它滚进可视区而把页面顶到中间，进来看到的不是标题
@@ -160,22 +183,10 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
     private LinearLayout buildHeader() {
         LinearLayout row = k.row();
-        TextView back = k.button("←", 0, UiKit.ON_SURFACE_VAR, 40, 999);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(k.dp(48), k.dp(40));
-        back.setLayoutParams(blp);
-        back.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                buzz();
-                finish();
-            }
-        });
-        row.addView(back);
+        row.setGravity(Gravity.TOP);
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
-        tlp.leftMargin = k.dp(12);
-        titles.setLayoutParams(tlp);
 
         TextView t = new TextView(this);
         t.setText("网络测试");
@@ -186,11 +197,10 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
         TextView sub = new TextView(this);
         // 显示机型：制式能力是按机型记的，换测试机时这里一眼能看出识别到的是哪台
-        sub.setText(android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE);
+        sub.setText("ModemTest · " + android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE);
         sub.setTextSize(11.5f);
         sub.setTextColor(UiKit.ON_SURFACE_VAR);
         titles.addView(sub);
-        row.addView(titles);
 
         tvA11y = k.chip("无障碍 未开", UiKit.ERROR);
         tvA11y.setOnClickListener(new View.OnClickListener() {
@@ -199,7 +209,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
                 openAccessibility();
             }
         });
-        row.addView(tvA11y);
+        k.spread(row, titles, tvA11y);
         return row;
     }
 
@@ -207,37 +217,46 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         LinearLayout card = k.card();
         k.cardTitle(card, "参数", "改完退出即保存，下次原样恢复");
 
+        TextView lbl = k.tag("被测卡");
+        lbl.setPadding(0, k.dp(12), 0, k.dp(6));
+        card.addView(lbl);
+        segSim = new UiKit.Segmented(this, k, new String[]{"双卡", "SIM1", "SIM2"}, 0);
+        card.addView(segSim, new LinearLayout.LayoutParams(-1, k.dp(48)));
+
         LinearLayout r1 = k.row();
-        etCycles = k.numberInput("", "1");
-        etGap = k.numberInput("", "3");
+        etCycles = k.blockInput("", "1");
+        etGap = k.blockInput("", "3");
+        etScan = k.blockInput("", "150");
         k.addCell(r1, k.field("总轮数", etCycles));
         k.addCell(r1, k.field("项间间隔 (s)", etGap));
+        k.addCell(r1, k.field("搜网超时 (s)", etScan));
         card.addView(r1);
 
         LinearLayout r2 = k.row();
-        etScan = k.numberInput("", "150");
-        etPrefWait = k.numberInput("", "10");
-        k.addCell(r2, k.field("搜网超时 (s)", etScan));
+        etPrefWait = k.blockInput("", "10");
+        etOnHold = k.blockInput("", "3");
+        etOffHold = k.blockInput("", "6");
         k.addCell(r2, k.field("制式预算 (s)", etPrefWait));
+        k.addCell(r2, k.field("飞行开保持 (s)", etOnHold));
+        k.addCell(r2, k.field("飞行关保持 (s)", etOffHold));
         card.addView(r2);
-
-        LinearLayout r3 = k.row();
-        etOnHold = k.numberInput("", "3");
-        etOffHold = k.numberInput("", "6");
-        k.addCell(r3, k.field("飞行开保持 (s)", etOnHold));
-        k.addCell(r3, k.field("飞行关保持 (s)", etOffHold));
-        card.addView(r3);
 
         TextView hint = k.tag("搜网扫完实测 100~125s，超时别低于 150。"
                 + "飞行模式保持时间太短，紧接的搜网会被系统直接拒绝。");
         hint.setPadding(0, k.dp(10), 0, 0);
         card.addView(hint);
 
-        TextView lbl = k.tag("被测卡");
-        lbl.setPadding(0, k.dp(14), 0, k.dp(6));
-        card.addView(lbl);
-        segSim = new UiKit.Segmented(this, k, new String[]{"双卡", "SIM1", "SIM2"}, 0);
-        card.addView(segSim);
+        LinearLayout actions = k.row();
+        actions.addView(k.textButton("恢复默认", new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                resetDefaults();
+            }
+        }));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = k.dp(4);
+        actions.setLayoutParams(alp);
+        card.addView(actions);
         return card;
     }
 
@@ -246,16 +265,16 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         k.cardTitle(card, "测试项", "没勾的不执行");
 
         swAirplane = k.switchView(true);
-        card.addView(itemRow("飞行模式开关", "开 → 保持 → 关 → 保持", swAirplane));
+        card.addView(itemRow(0, "飞行模式开关", "开 → 保持 → 关 → 保持", swAirplane));
 
         swSearch = k.switchView(true);
-        card.addView(itemRow("搜网", "关自动选网，统计运营商数量", swSearch));
+        card.addView(itemRow(1, "搜网", "关自动选网，统计运营商数量", swSearch));
 
         swSim = k.switchView(true);
-        card.addView(itemRow("SIM 停用 / 启用", "点开关 + 走完启用引导", swSim));
+        card.addView(itemRow(2, "SIM 停用 / 启用", "点开关 + 走完启用引导", swSim));
 
         swPrefs = k.switchView(false);
-        card.addView(itemRow("首选网络类型", "逐项切换并校验回显值", swPrefs));
+        card.addView(itemRow(3, "首选网络类型", "逐项切换并校验回显值", swPrefs));
 
         // 制式多选：没勾的制式不会被切换
         TextView lbl = k.tag("只在勾选的制式之间切换");
@@ -300,7 +319,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
      * setMeasuredDimension(trackW, trackH)，无视父给的 spec，放在水平
      * LinearLayout 里会把整行高度拉成 32dp，左边两行文字的第二行就被裁掉半截。
      */
-    private LinearLayout itemRow(String title, String sub, View control) {
+    private LinearLayout itemRow(int idx, String title, String sub, View control) {
         LinearLayout row = k.row();
 
         LinearLayout left = new LinearLayout(this);
@@ -323,6 +342,15 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         s.setPadding(0, k.dp(4), 0, 0);
         left.addView(s, new LinearLayout.LayoutParams(-1, -2));
 
+        TextView st = new TextView(this);
+        st.setText("待测");
+        st.setTextSize(11.5f);
+        st.setTextColor(UiKit.ON_SURFACE_VAR);
+        st.setIncludeFontPadding(false);
+        st.setPadding(0, k.dp(3), 0, 0);
+        left.addView(st, new LinearLayout.LayoutParams(-1, -2));
+        if (idx >= 0 && idx < itemStatus.length) itemStatus[idx] = st;
+
         FrameLayout box = new FrameLayout(this);
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL);
         box.addView(control, blp);
@@ -332,12 +360,51 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         return row;
     }
 
-    private LinearLayout buildCardRun() {
-        LinearLayout card = k.card();
-        k.cardTitle(card, "运行", null);
+    /**
+     * 状态 Hero（代原「运行」卡）：当前步 + 大号步数 + 进度 + 开始/停止。
+     * 报告目录挪到底部的入口卡，恢复默认挪到参数卡尾部。
+     */
+    private LinearLayout buildHero() {
+        LinearLayout card = k.heroCard();
 
-        btnRun = k.button("开始测试", UiKit.PRIMARY, UiKit.ON_PRIMARY, 52);
-        btnRun.setLayoutParams(new LinearLayout.LayoutParams(-1, k.dp(52)));
+        tvHeroState = k.tag("待机", UiKit.ON_PRIMARY_CONTAINER);
+        tvHeroState.setTextSize(12f);
+        card.addView(tvHeroState);
+
+        tvProgressLabel = k.tag("待开始", UiKit.ON_PRIMARY_CONTAINER);
+        tvProgressLabel.setTextSize(13f);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
+        llp.topMargin = k.dp(4);
+        card.addView(tvProgressLabel, llp);
+
+        tvProgressNum = new TextView(this);
+        tvProgressNum.setText("0 / 0 步");
+        tvProgressNum.setTextSize(24f);
+        tvProgressNum.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tvProgressNum.setTextColor(UiKit.ON_PRIMARY_CONTAINER);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
+        nlp.topMargin = k.dp(3);
+        card.addView(tvProgressNum, nlp);
+
+        TextView note = k.tag("⚠ 测试期间会自动切到系统设置页，请勿锁屏", UiKit.ON_PRIMARY_CONTAINER);
+        note.setTextSize(11f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = k.dp(4);
+        card.addView(note, tlp);
+
+        pbProgress = new UiKit.M3Progress(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, k.dp(8));
+        plp.topMargin = k.dp(8);
+        card.addView(pbProgress, plp);
+
+        tvResult = k.tag("", UiKit.ON_PRIMARY_CONTAINER);
+        tvResult.setPadding(0, k.dp(6), 0, 0);
+        card.addView(tvResult);
+
+        btnRun = k.button("开始测试", UiKit.PRIMARY, UiKit.ON_PRIMARY, 44);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, k.dp(44));
+        blp.topMargin = k.dp(10);
+        btnRun.setLayoutParams(blp);
         btnRun.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 buzz();
@@ -346,46 +413,38 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
             }
         });
         card.addView(btnRun);
+        return card;
+    }
 
-        LinearLayout pr = k.row();
-        tvProgressLabel = k.tag("待开始");
-        tvProgressNum = k.tag("0 / 0");
-        k.spread(pr, tvProgressLabel, tvProgressNum);
-        LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
-        prlp.topMargin = k.dp(14);
-        pr.setLayoutParams(prlp);
-        card.addView(pr);
+    /** 底部并排入口：运行日志（展开/收起下面的日志卡） + 测试报告（打开报告目录） */
+    private LinearLayout buildEntryRow() {
+        LinearLayout r = k.row();
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.topMargin = k.dp(12);
+        r.setLayoutParams(rlp);
 
-        pbProgress = new UiKit.M3Progress(this);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, k.dp(8));
-        plp.topMargin = k.dp(8);
-        pbProgress.setLayoutParams(plp);
-        card.addView(pbProgress);
-
-        tvResult = k.tag("");
-        tvResult.setPadding(0, k.dp(12), 0, 0);
-        card.addView(tvResult);
-
-        LinearLayout actions = k.row();
-        TextView openDir = k.textButton("打开报告目录", new View.OnClickListener() {
+        LinearLayout logE = k.entryCard("运行日志", "展开 / 收起");
+        logE.setClickable(true);
+        logE.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                buzz();
+                if (logCard != null) {
+                    logCard.setVisibility(logCard.getVisibility() == View.VISIBLE
+                            ? View.GONE : View.VISIBLE);
+                }
+            }
+        });
+        LinearLayout repE = k.entryCard("测试报告", "打开报告目录");
+        repE.setClickable(true);
+        repE.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 buzz();
                 openReportDir();
             }
         });
-        actions.addView(openDir);
-        TextView reset = k.textButton("恢复默认", new View.OnClickListener() {
-            public void onClick(View v) {
-                buzz();
-                resetDefaults();
-            }
-        });
-        actions.addView(reset);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
-        alp.topMargin = k.dp(4);
-        actions.setLayoutParams(alp);
-        card.addView(actions);
-        return card;
+        k.addCell(r, logE);
+        k.addCell(r, repE);
+        return r;
     }
 
     private LinearLayout buildCardLog() {
@@ -416,6 +475,51 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         svLog.setLayoutParams(lp);
         card.addView(svLog);
         return card;
+    }
+
+    // ============================================================ 测试项状态行
+
+    /** Step 名 / progress 标签 -> 测试项下标（引擎命名：飞行模式开关 / SIMx 搜网 / SIMx 停用/启用 / SIMx 制式 → …） */
+    private static int itemIndexFor(String name) {
+        if (name == null) return -1;
+        if (name.contains("飞行")) return 0;
+        if (name.contains("搜网")) return 1;
+        if (name.contains("停用")) return 2;
+        if (name.contains("制式")) return 3;
+        return -1;
+    }
+
+    private void setItemStatus(int idx, String text, int color) {
+        if (idx < 0 || idx >= itemStatus.length || itemStatus[idx] == null) return;
+        itemStatus[idx].setText(text);
+        itemStatus[idx].setTextColor(color);
+    }
+
+    /** 已完成一步 -> 状态行显示结果（同一项多步/多轮时以最新一步为准） */
+    private void applyStepStatus(NetTestEngine.Step st) {
+        int idx = itemIndexFor(st.name);
+        if (idx < 0) return;
+        if (st.pass) {
+            setItemStatus(idx, "✓ 通过 · " + String.format(java.util.Locale.US, "%.1f", st.seconds) + "s",
+                    UiKit.OK);
+        } else {
+            setItemStatus(idx, "✗ 失败", UiKit.ERROR);
+        }
+    }
+
+    /** 某项开跑 -> 状态行标「进行中」；已有结果的不降级（record 的 onProgress 紧跟 onStep，会把刚通过的又标回进行中） */
+    private void markItemRunning(String label) {
+        int idx = itemIndexFor(label);
+        if (idx < 0 || idx >= itemStatus.length || itemStatus[idx] == null) return;
+        if ("待测".equals(itemStatus[idx].getText().toString())) {
+            setItemStatus(idx, "进行中", UiKit.PRIMARY);
+        }
+    }
+
+    private void resetItemStatuses() {
+        for (int i = 0; i < itemStatus.length; i++) {
+            setItemStatus(i, "待测", UiKit.ON_SURFACE_VAR);
+        }
     }
 
     // ============================================================ 入参
@@ -571,6 +675,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         hideKeyboard();
         saveInputs();
 
+        resetItemStatuses();
         Holder.logs.clear();
         Holder.steps.clear();
         Holder.done = 0;
@@ -610,6 +715,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
     private void applyRunButton() {
         if (btnRun == null) return;
         boolean running = Holder.running();
+        if (tvHeroState != null) tvHeroState.setText(running ? "正在测试" : "待机");
         btnRun.setEnabled(true);
         btnRun.setText(running ? "停止" : "开始测试");
         btnRun.setBackground(k.buttonBg(running ? UiKit.TERTIARY : UiKit.PRIMARY));
@@ -625,6 +731,8 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
                 }
             });
         }
+        resetItemStatuses();
+        for (NetTestEngine.Step st : Holder.steps) applyStepStatus(st);
         updateProgress(Holder.done, Holder.total, Holder.lastLabel);
         if (!Holder.running() && Holder.reportPath != null) {
             tvResult.setText("报告：" + Holder.reportPath);
@@ -659,8 +767,13 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
     }
 
     @Override
-    public void onStep(NetTestEngine.Step s) {
+    public void onStep(final NetTestEngine.Step s) {
         Holder.steps.add(s);
+        ui.post(new Runnable() {
+            public void run() {
+                applyStepStatus(s);
+            }
+        });
     }
 
     @Override
@@ -671,6 +784,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         ui.post(new Runnable() {
             public void run() {
                 updateProgress(done, total, label);
+                if (!"结束".equals(label)) markItemRunning(label);
             }
         });
     }
@@ -678,7 +792,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
     private void updateProgress(int done, int total, String label) {
         if (tvProgressLabel == null) return;
         tvProgressLabel.setText(label == null || label.length() == 0 ? "待开始" : label);
-        tvProgressNum.setText(done + " / " + total);
+        tvProgressNum.setText(done + " / " + total + " 步");
         if (pbProgress != null) {
             pbProgress.setRatio(total <= 0 ? 0f : Math.min(1f, done * 1f / total));
         }

@@ -65,9 +65,23 @@ public class MainActivity extends Activity {
     private String verName = "";
 
     // ---- 视图 ----
-    private EditText etPhone1, etPhone2, etTimes, etTalk, etGap;
+    private EditText etPhone1, etPhone2;
+    /**
+     * 参数输入框，下标 0 = 号码1，1 = 号码2。
+     *
+     * v3.3 起两个号码可以各用一套参数，所以拆成数组；「统一设置」时只创建 0 号框，
+     * 读取时镜像到 1 号（见 readParams），界面上不给用户同时看到两套自相矛盾的输入。
+     */
+    private final EditText[] etTimes = new EditText[2];
+    private final EditText[] etTalk = new EditText[2];
+    private final EditText[] etGap = new EditText[2];
+    /** 参数输入的文字缓存：切换「统一/分开」会重建输入框，靠它把已填内容带过去 */
+    private final String[] pTimes = new String[2];
+    private final String[] pTalk = new String[2];
+    private final String[] pGap = new String[2];
+    private LinearLayout paramHost;
     private UiKit.M3Switch swAutoHangup;
-    private UiKit.Segmented segMode;
+    private UiKit.Segmented segMode, segSplit;
     private TextView btnMain, fabHangup, tvStatus, tvLog, tvSimInfo, tvA11y;
     private TextView tvProgressLabel, tvProgressNum;
     private UiKit.M3Progress pbProgress;
@@ -77,8 +91,18 @@ public class MainActivity extends Activity {
 
     // ---- 拨号状态机 ----
     private boolean dialing = false;
-    private int dialIndex = 0, dialTotal = 0, totalCalls = 0;
-    private long talkMs = 0, gapMs = 0;
+    private int dialIndex = 0, totalCalls = 0;
+    /**
+     * 本次运行的参数，同样按号码分两套（下标 0 = 号码1，1 = 号码2）。
+     *
+     * 统一模式下读参数时会把 0 号镜像到 1 号，所以后续调度代码不必再判断模式，
+     * 一律按下标取即可 —— 这也是这次改造刻意保持的简化：模式差异只存在于「读」和「界面」。
+     */
+    private final int[] times = new int[]{10, 10};
+    private final long[] talkMs = new long[]{10000L, 10000L};
+    private final long[] gapMs = new long[]{10000L, 10000L};
+    /** 两个号码是否各用一套参数（只在「轮流 / 双卡」下有意义） */
+    private boolean splitParams = false;
     private int roundIdx = 0;          // 0 = 该打 号码1/SIM1，1 = 号码2/SIM2
     private int count1 = 0, count2 = 0;
     private String phone1 = "", phone2 = "";
@@ -98,6 +122,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignore) { verName = ""; }
 
         modeIndex = loadMode();
+        splitParams = sp.getBoolean("split", false);
         applyStatusBar();
 
         View content;
@@ -125,9 +150,19 @@ public class MainActivity extends Activity {
             StringBuilder sb = new StringBuilder("已载入上次配置: ");
             if (!p1.isEmpty()) sb.append("号码1=").append(p1);
             if (!p2.isEmpty()) sb.append("  号码2=").append(p2);
-            sb.append("  ").append(prefNum("times", 10)).append("通/")
-              .append(prefNum("talk", 10)).append("s通话/")
-              .append(prefNum("gap", 10)).append("s间隔");
+            sb.append("  ");
+            if (useSplit()) {
+                sb.append("号码1 ").append(prefParam("times", 0, 10)).append("通/")
+                  .append(prefParam("talk", 0, 10)).append("s/")
+                  .append(prefParam("gap", 0, 10)).append("s");
+                sb.append("  |  号码2 ").append(prefParam("times", 1, 10)).append("通/")
+                  .append(prefParam("talk", 1, 10)).append("s/")
+                  .append(prefParam("gap", 1, 10)).append("s");
+            } else {
+                sb.append(prefParam("times", 0, 10)).append("通/")
+                  .append(prefParam("talk", 0, 10)).append("s通话/")
+                  .append(prefParam("gap", 0, 10)).append("s间隔");
+            }
             log(sb.toString());
         } catch (Throwable ignore) {}
     }
@@ -139,17 +174,47 @@ public class MainActivity extends Activity {
      * 只在点开始时存是不够的 —— 填完号码直接退出是最常见的丢数据场景。
      */
     private void saveInputs() {
-        if (etPhone1 == null || etPhone2 == null || etTimes == null
-                || etTalk == null || etGap == null || swAutoHangup == null) return;
-        sp.edit()
+        if (etPhone1 == null || etPhone2 == null) return;
+        SharedPreferences.Editor e = sp.edit()
           .putString("phone1", etPhone1.getText().toString().trim())
           .putString("phone2", etPhone2.getText().toString().trim())
-          .putString("times", etTimes.getText().toString().trim())
-          .putString("talk", etTalk.getText().toString().trim())
-          .putString("gap", etGap.getText().toString().trim())
-          .putBoolean("autohangup", swAutoHangup.isChecked())
           .putInt("mode", modeIndex)
-          .apply();
+          .putBoolean("split", splitParams);
+        if (swAutoHangup != null) e.putBoolean("autohangup", swAutoHangup.isChecked());
+        // 统一模式下 1 号框不存在，此时把 0 号的值同时写到两个键上：
+        // 界面上「共用」就是一个值的两处体现，分开存反而会让下次切到「分开」时
+        // 看到一个从来没生效过的旧数字。
+        boolean split = useSplit();
+        for (int i = 0; i < 2; i++) {
+            int src = (split || i == 0) ? i : 0;
+            if (etTimes[src] == null) continue;
+            e.putString("times" + (i + 1), text(etTimes[src]))
+             .putString("talk" + (i + 1), text(etTalk[src]))
+             .putString("gap" + (i + 1), text(etGap[src]));
+        }
+        e.apply();
+    }
+
+    private static String text(EditText e) {
+        return e == null ? "" : e.getText().toString().trim();
+    }
+
+    /** 两个号码是否各用一套参数：单号模式只有一个号码，分开设置没有意义 */
+    private boolean useSplit() {
+        return splitParams && modeIndex != MODE_SINGLE;
+    }
+
+    /**
+     * 读某个号码的某项参数（base = times / talk / gap，idx = 0/1）。
+     *
+     * v3.2 及以前只有一套统一参数，键名是 times / talk / gap；v3.3 起按号码拆成
+     * times1/times2 等。这里先找新键，找不到就退回旧键 —— 老用户升级后两套参数
+     * 都等于原来那组值，不会莫名变成默认的 10/10/10。
+     */
+    private String prefParam(String base, int idx, int def) {
+        String v = prefNum(base + (idx + 1), -1);
+        if (!"-1".equals(v)) return v;
+        return prefNum(base, def);
     }
 
     /**
@@ -385,21 +450,101 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    /**
+     * 参数卡片。
+     *
+     * v3.3 起「轮流 / 双卡」模式可以把两个号码的参数分开设（次数、通话秒、间隔秒各一套）。
+     * 做法是「统一 / 分开」两个形态共用同一块 paramHost，切换时整块重建而不是显隐两套
+     * 输入框 —— 隐藏的那套会继续吃输入、也会在保存时参与写盘，容易出「看不见但生效」的怪事。
+     */
     private LinearLayout buildCardParams() {
         LinearLayout c = k.card();
-        k.cardTitle(c, "参数", "每号码 N 通 · 通话 N 秒 · 间隔 N 秒");
+        k.cardTitle(c, "参数", "每个号码可分别设 次数 / 通话秒 / 间隔秒");
 
-        etTimes = k.numberInput(prefNum("times", 10), "10");
-        etTalk  = k.numberInput(prefNum("talk", 10), "10");
-        etGap   = k.numberInput(prefNum("gap", 10), "10");
+        segSplit = new UiKit.Segmented(this, k,
+                new String[]{"统一设置", "分开设置"}, splitParams ? 1 : 0);
+        segSplit.setOnSegment(new UiKit.OnSegment() {
+            public void onSegment(int i) {
+                buzz();
+                stashParams();
+                splitParams = (i == 1);
+                sp.edit().putBoolean("split", splitParams).apply();
+                buildParamFields();
+            }
+        });
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setLayoutParams(mt(10));
+        wrap.addView(segSplit, new LinearLayout.LayoutParams(-1, dp(48)));
+        c.addView(wrap);
+
+        paramHost = new LinearLayout(this);
+        paramHost.setOrientation(LinearLayout.VERTICAL);
+        c.addView(paramHost, new LinearLayout.LayoutParams(-1, -2));
+        buildParamFields();
+
+        swAutoHangup = k.switchView(sp.getBoolean("autohangup", true));
+        LinearLayout.LayoutParams slp = mt(6);
+        c.addView(k.switchRow("到点自动挂断", swAutoHangup), slp);
+        return c;
+    }
+
+    /** 把当前可见输入框里的文字收进缓存（重建输入框前调用，免得已填内容被清掉） */
+    private void stashParams() {
+        for (int i = 0; i < 2; i++) {
+            if (etTimes[i] == null) continue;
+            pTimes[i] = text(etTimes[i]);
+            pTalk[i] = text(etTalk[i]);
+            pGap[i] = text(etGap[i]);
+        }
+        // 1 号框不存在 = 当前是「统一设置」，把 0 号的值镜像过去。
+        // 这样切到「分开设置」时两个号码都从眼前这套参数起步，而不是跳出一个上次的旧数字。
+        if (etTimes[1] == null && pTimes[0] != null) {
+            pTimes[1] = pTimes[0];
+            pTalk[1] = pTalk[0];
+            pGap[1] = pGap[0];
+        }
+    }
+
+    /** 按当前模式与「统一 / 分开」重建参数输入区 */
+    private void buildParamFields() {
+        if (paramHost == null) return;
+        paramHost.removeAllViews();
+        for (int i = 0; i < 2; i++) {
+            etTimes[i] = null;
+            etTalk[i] = null;
+            etGap[i] = null;
+        }
+        // 单号模式只有一个号码，分开设置没有意义，索性把选择器收起来
+        if (segSplit != null) {
+            segSplit.setVisibility(modeIndex == MODE_SINGLE ? View.GONE : View.VISIBLE);
+        }
+        if (useSplit()) {
+            addParamBlock(0, "号码 1");
+            addParamBlock(1, "号码 2");
+        } else {
+            addParamBlock(0, modeIndex == MODE_SINGLE ? null : "两个号码共用");
+        }
+    }
+
+    private void addParamBlock(int idx, String label) {
+        if (label != null) {
+            TextView h = k.tag(label, UiKit.ON_SURFACE);
+            h.setTextSize(12.5f);
+            h.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+            paramHost.addView(h, mt(idx == 0 ? 8 : 18));
+        }
+
+        etTimes[idx] = k.numberInput(paramVal(pTimes, idx, "times"), "10");
+        etTalk[idx]  = k.numberInput(paramVal(pTalk, idx, "talk"), "10");
+        etGap[idx]   = k.numberInput(paramVal(pGap, idx, "gap"), "10");
+
+        LinearLayout b1 = k.field("次数", etTimes[idx]);
+        LinearLayout b2 = k.field("通话秒", etTalk[idx]);
+        LinearLayout b3 = k.field("间隔秒", etGap[idx]);
 
         LinearLayout r = k.row();
-        r.setLayoutParams(mt(12));
-
-        LinearLayout b1 = k.field("次数", etTimes);
-        LinearLayout b2 = k.field("通话秒", etTalk);
-        LinearLayout b3 = k.field("间隔秒", etGap);
-
+        r.setLayoutParams(mt(2));
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, -2, 1f);
         LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, -2, 1f);
         LinearLayout.LayoutParams l3 = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -408,12 +553,12 @@ public class MainActivity extends Activity {
         r.addView(b1, l1);
         r.addView(b2, l2);
         r.addView(b3, l3);
-        c.addView(r);
+        paramHost.addView(r);
+    }
 
-        swAutoHangup = k.switchView(sp.getBoolean("autohangup", true));
-        LinearLayout.LayoutParams slp = mt(6);
-        c.addView(k.switchRow("到点自动挂断", swAutoHangup), slp);
-        return c;
+    private String paramVal(String[] cache, int idx, String base) {
+        if (cache[idx] != null && cache[idx].length() > 0) return cache[idx];
+        return prefParam(base, idx, 10);
     }
 
     private LinearLayout buildCardRun() {
@@ -511,12 +656,18 @@ public class MainActivity extends Activity {
         return dock;
     }
 
-    /** 模式切换后要联动的地方：号码2 是否可编辑、提示文案 */
+    /** 模式切换后要联动的地方：号码2 是否可编辑、参数区形态 */
     private void applyModeUi() {
-        if (etPhone2 == null) return;
-        boolean needTwo = modeIndex != MODE_SINGLE;
-        etPhone2.setEnabled(needTwo);
-        etPhone2.setAlpha(needTwo ? 1f : 0.45f);
+        if (etPhone2 != null) {
+            boolean needTwo = modeIndex != MODE_SINGLE;
+            etPhone2.setEnabled(needTwo);
+            etPhone2.setAlpha(needTwo ? 1f : 0.45f);
+        }
+        // 单号 ↔ 轮流/双卡 会改变参数区的形态（单号只显示一套），已填内容先收进缓存
+        if (paramHost != null) {
+            stashParams();
+            buildParamFields();
+        }
     }
 
     private void copyLog() {
@@ -602,6 +753,53 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================= 自动拨号
+
+    /**
+     * 解析参数框 → times / talkMs / gapMs。
+     *
+     * 「统一设置」只解析 0 号框并镜像到 1 号，这样下面的调度代码完全不必再判断模式，
+     * 一律按下标取值。任何一项不合法就 toast 并返回 false —— 不让半套参数进入运行状态。
+     */
+    private boolean readParams() {
+        boolean split = useSplit();
+        for (int i = 0; i < 2; i++) {
+            if (!split && i == 1) {          // 统一模式：1 号跟随 0 号
+                times[1] = times[0];
+                talkMs[1] = talkMs[0];
+                gapMs[1] = gapMs[0];
+                continue;
+            }
+            String who = split ? ("号码" + (i + 1) + " ") : "";
+            int t;
+            long talk, gap;
+            try {
+                t = Integer.parseInt(text(etTimes[i]));
+                talk = Long.parseLong(text(etTalk[i])) * 1000L;
+                gap = Long.parseLong(text(etGap[i])) * 1000L;
+            } catch (Exception e) {
+                toast(who + "次数/时长/间隔要填数字");
+                return false;
+            }
+            if (t <= 0) { toast(who + "次数要 > 0"); return false; }
+            if (talk < 1000) { toast(who + "通话时长至少 1 秒"); return false; }
+            if (gap < 0) { toast(who + "间隔不能为负"); return false; }
+            times[i] = t;
+            talkMs[i] = talk;
+            gapMs[i] = gap;
+        }
+        return true;
+    }
+
+    /** 把本次实际生效的参数打进日志：分开设置时两套各一行，跑完能对得上报告 */
+    private void logParams() {
+        if (useSplit()) {
+            log("号码1 " + times[0] + " 通 | 通话 " + (talkMs[0] / 1000) + "s + 间隔 " + (gapMs[0] / 1000) + "s");
+            log("号码2 " + times[1] + " 通 | 通话 " + (talkMs[1] / 1000) + "s + 间隔 " + (gapMs[1] / 1000) + "s");
+        } else {
+            log("每号 " + times[0] + " 通 | 通话 " + (talkMs[0] / 1000) + "s + 间隔 " + (gapMs[0] / 1000) + "s");
+        }
+    }
+
     private void startDial() {
         if (dialing) { toast("正在拨号中"); return; }
         phone1 = etPhone1.getText().toString().trim();
@@ -619,20 +817,14 @@ public class MainActivity extends Activity {
         } else {
             if (phone1.isEmpty()) { toast("号码1 必填"); return; }
         }
-        try {
-            dialTotal = Integer.parseInt(etTimes.getText().toString().trim());
-            talkMs = Long.parseLong(etTalk.getText().toString().trim()) * 1000L;
-            gapMs = Long.parseLong(etGap.getText().toString().trim()) * 1000L;
-        } catch (Exception e) { toast("次数/时长/间隔要填数字"); return; }
-        if (dialTotal <= 0) { toast("次数要 > 0"); return; }
-        if (talkMs < 1000) { toast("通话时长至少 1 秒"); return; }
+        if (!readParams()) return;
 
         // 解析成功说明这组参数是合法的，落盘（onPause 也会存，这里存一份解析后的规范值）
         saveInputs();
 
         dialing = true;
         dialIndex = 0; count1 = 0; count2 = 0; roundIdx = 0;
-        totalCalls = (modeIndex == MODE_SINGLE) ? dialTotal : dialTotal * 2;
+        totalCalls = (modeIndex == MODE_SINGLE) ? times[0] : times[0] + times[1];
 
         log("===== 开始 =====");
         if (modeIndex == MODE_SIMBIND) {
@@ -643,7 +835,7 @@ public class MainActivity extends Activity {
         } else {
             log("模式: 单号 | " + phone1);
         }
-        log("每号 " + dialTotal + " 通 | 通话 " + (talkMs / 1000) + "s + 间隔 " + (gapMs / 1000) + "s");
+        logParams();
         if (!HangupService.isEnabled(MainActivity.this)) {
             log("⚠ 无障碍未开启 → 到点无法自动挂断（点右上角药丸）");
             toast("无障碍未开启，到点可能挂不断");
@@ -668,31 +860,32 @@ public class MainActivity extends Activity {
         final String number;
         final String who;
         final PhoneAccountHandle handle;
+        int ni = 0;                        // 这一通是哪个号码打的，决定用哪套 talk/gap
 
         if (modeIndex == MODE_SIMBIND) {
-            if (count1 >= dialTotal && count2 >= dialTotal) { finishDial(); return; }
-            if (roundIdx == 0 && count1 < dialTotal) {
+            if (count1 >= times[0] && count2 >= times[1]) { finishDial(); return; }
+            if (roundIdx == 0 && count1 < times[0]) {
                 handle = simHandles.get(0); who = simLabels.get(0) + "→号码1"; number = phone1;
                 count1++; roundIdx = 1;
-            } else if (count2 < dialTotal) {
+            } else if (count2 < times[1]) {
                 handle = simHandles.get(1); who = simLabels.get(1) + "→号码2"; number = phone2;
-                count2++; roundIdx = 0;
-            } else if (count1 < dialTotal) {
+                count2++; roundIdx = 0; ni = 1;
+            } else if (count1 < times[0]) {
                 handle = simHandles.get(0); who = simLabels.get(0) + "→号码1"; number = phone1;
                 count1++; roundIdx = 1;
             } else { finishDial(); return; }
         } else if (modeIndex == MODE_ROUND) {
             handle = null;
-            if (roundIdx == 0 && count1 < dialTotal) {
+            if (roundIdx == 0 && count1 < times[0]) {
                 number = phone1; who = "号码1"; count1++; roundIdx = 1;
-            } else if (count2 < dialTotal) {
-                number = phone2; who = "号码2"; count2++; roundIdx = 0;
-            } else if (count1 < dialTotal) {
+            } else if (count2 < times[1]) {
+                number = phone2; who = "号码2"; count2++; roundIdx = 0; ni = 1;
+            } else if (count1 < times[0]) {
                 number = phone1; who = "号码1"; count1++; roundIdx = 1;
             } else { finishDial(); return; }
         } else {
             handle = null;
-            if (count1 >= dialTotal) { finishDial(); return; }
+            if (count1 >= times[0]) { finishDial(); return; }
             number = phone1; who = "号码1"; count1++;
         }
 
@@ -709,8 +902,11 @@ public class MainActivity extends Activity {
             applyMainButton();
             return;
         }
-        ui.postDelayed(new Runnable(){ public void run(){ hangup(); }}, talkMs);
-        ui.postDelayed(new Runnable(){ public void run(){ dialNext(); }}, talkMs + gapMs);
+        // 通话时长和间隔都取「这一通的号码」那一套：间隔是这通挂断后要等的时间，
+        // 归属刚打完的号码比归属下一通更符合「每个号码各跑各的节奏」这个直觉。
+        final long talk = talkMs[ni], gap = gapMs[ni];
+        ui.postDelayed(new Runnable(){ public void run(){ hangup(); }}, talk);
+        ui.postDelayed(new Runnable(){ public void run(){ dialNext(); }}, talk + gap);
     }
 
     private void placeCall(String number, PhoneAccountHandle handle) {

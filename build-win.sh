@@ -65,7 +65,12 @@ echo "=== 4) 打包 + 对齐 + 签名 ==="
 # 用 aapt add 加 dex：jar uf 会重写 zip 头，破坏 resources.arsc 的 4 字节对齐
 (cd "$OUT" && "$BT/aapt.exe" add -f unsigned.apk classes.dex)
 
-KS="$HERE/../debug.keystore"
+KS="$HERE/debug.keystore"
+# 兼容旧布局：证书原来放在仓库上一级（$HERE/../debug.keystore）。
+# 换机器/换目录时找不到就退回那个位置，都没有才重新生成。
+if [ ! -f "$KS" ] && [ -f "$HERE/../debug.keystore" ]; then
+  KS="$HERE/../debug.keystore"
+fi
 if [ ! -f "$KS" ]; then
   keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \

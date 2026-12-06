@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.modemtest"
-    android:versionCode="24"
-    android:versionName="3.3">
+    android:versionCode="26"
+    android:versionName="3.5">
 
     <!-- 拨号 -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -13,6 +13,32 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- WLAN / 蓝牙开关（普通权限，随安装授予）。
+         这两项只用来「读」状态：开关本身靠无障碍点设置页，
+         因为 Android 10 起 setWifiEnabled / BluetoothAdapter.enable
+         对普通应用一律返回 false，除非是系统应用。 -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 展开 / 收起快捷设置面板：反射 StatusBarManager.collapsePanels() 用。
+         normal 级权限，安装即得，不需要 adb 单独授。 -->
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- 跑完把测试页拉回前台：最后一步停在系统设置页时，不拉回来就看不到结果，
+         会被误判成「卡死」。normal 级权限，装完即得。 -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <!-- targetSdk 30，31+ 上读蓝牙状态走旧 BLUETOOTH 权限；
+         这里额外声明 CONNECT，某些 ROM 会按新规则校验，可用 adb 单独授。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- WLAN / 蓝牙「直调 API」用的系统级权限。
+         都是 signature|privileged，装完要用 adb 各授一次：
+           adb shell pm grant com.example.modemtest android.permission.NETWORK_SETTINGS
+           adb shell pm grant com.example.modemtest android.permission.BLUETOOTH_PRIVILEGED
+         授了：setWifiEnabled / BluetoothAdapter.enable 才不会被系统拦成 no-op（毫秒级）；
+         没授：自动退回点设置页 / 快捷设置磁贴（能用，但慢且看 ROM 脸色）。 -->
+    <uses-permission android:name="android.permission.NETWORK_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" />
 
     <!-- 飞行模式直写开关。
          这个权限是 signature|privileged，装完必须用 adb 单独授一次：

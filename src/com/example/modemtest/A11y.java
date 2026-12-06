@@ -60,6 +60,17 @@ final class A11y {
      * 一律保留，否则停用 SIM 的「关闭」按钮就找不到了。
      */
     static List<AccessibilityNodeInfo> roots() {
+        return roots(false);
+    }
+
+    /**
+     * includeSys=true 时把 TYPE_SYSTEM 窗口也并进来。
+     *
+     * 只给「快捷设置面板 / 互联网面板」这类必须读系统窗口的场景用。
+     * 默认不并，是因为状态栏也属于 TYPE_SYSTEM，里面带着当前网络的「5G」
+     * 字样，并进来会被当成「首选网络类型」的取值（实测把 LTE 误判成已切成 5G）。
+     */
+    static List<AccessibilityNodeInfo> roots(boolean includeSys) {
         List<AccessibilityNodeInfo> appNodes = new ArrayList<AccessibilityNodeInfo>();
         List<AccessibilityNodeInfo> sysNodes = new ArrayList<AccessibilityNodeInfo>();
         AccessibilityNodeInfo activeApp = null;
@@ -105,14 +116,14 @@ final class A11y {
         } else if (!appNodes.isEmpty()) {
             out.add(appNodes.get(appNodes.size() - 1));
         }
-        // 不并系统窗口：状态栏也算 TYPE_SYSTEM，里面就带着当前网络的「5G」字样，
-        // 并进来会被当成「首选网络类型」的取值（实测把 LTE 误判成已切成 5G）。
         // 本项目遇到的确认弹窗都是独立 Activity（ToggleSubscriptionDialogActivity），
         // 类型是 APPLICATION，不需要靠系统窗口兜。
         if (out.isEmpty()) {
             AccessibilityNodeInfo r = root();
             if (r != null) out.add(r);
         }
+        // 面板窗口压在应用之上，排在后面；all() 会再按屏坐标统一重排
+        if (includeSys) out.addAll(sysNodes);
         return out;
     }
 
@@ -125,8 +136,12 @@ final class A11y {
      * 会栽在不同 ROM 的包装层差异上；平铺后按几何位置匹配，与层级无关。
      */
     static List<AccessibilityNodeInfo> all() {
+        return all(false);
+    }
+
+    static List<AccessibilityNodeInfo> all(boolean includeSys) {
         List<AccessibilityNodeInfo> out = new ArrayList<AccessibilityNodeInfo>(192);
-        for (AccessibilityNodeInfo r : roots()) {
+        for (AccessibilityNodeInfo r : roots(includeSys)) {
             Deque<AccessibilityNodeInfo> st = new ArrayDeque<AccessibilityNodeInfo>();
             st.push(r);
             while (!st.isEmpty()) {
@@ -217,6 +232,34 @@ final class A11y {
     /** 屏幕上有没有这段文字（精确） */
     static boolean hasText(String s) {
         return findText(s) != null;
+    }
+
+    /** 精确匹配 text 或 desc，includeSys 决定是否连系统窗口（面板）一起找 */
+    static AccessibilityNodeInfo findLabel(String exact, boolean includeSys) {
+        if (exact == null) return null;
+        for (AccessibilityNodeInfo n : all(includeSys)) {
+            if (exact.equals(label(n)) && visible(n)) return n;
+        }
+        return null;
+    }
+
+    /**
+     * 按资源 id 后缀找节点，如 wifi_toggle / done_button。
+     *
+     * 面板里的开关靠 id 定位比靠文字稳：同一个「WLAN」在快捷设置磁贴和
+     * 互联网面板里各出现一次，按文字找会命中错的那个。
+     */
+    static AccessibilityNodeInfo findByViewId(String idSuffix, boolean includeSys) {
+        if (idSuffix == null) return null;
+        for (AccessibilityNodeInfo n : all(includeSys)) {
+            String vid = null;
+            try {
+                vid = n.getViewIdResourceName();
+            } catch (Throwable ignore) { }
+            if (vid == null) continue;
+            if ((vid.equals(idSuffix) || vid.endsWith("/" + idSuffix)) && visible(n)) return n;
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- 查找
@@ -378,6 +421,16 @@ final class A11y {
         }
     }
 
+    /** 直接读某个节点自己的 checked 状态（面板里的 Switch 用这个） */
+    static Boolean checkedNode(AccessibilityNodeInfo n) {
+        if (n == null) return null;
+        try {
+            return n.isChecked();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** 点 label 这一行的开关 */
     static boolean clickSwitch(String label) {
         AccessibilityNodeInfo sw = switchFor(label);
@@ -468,6 +521,17 @@ final class A11y {
         }
     }
 
+    /** 回桌面（最后一个兜底：HOME 一定能收起快捷设置面板） */
+    static boolean home() {
+        AccessibilityService s = svc();
+        if (s == null) return false;
+        try {
+            return s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     // ---------------------------------------------------------------- 滚动
 
     /**
@@ -520,6 +584,71 @@ final class A11y {
         }
     }
 
+    /** 从屏幕顶部往下拉（展开通知栏 / 快捷设置用） */
+    static boolean swipeDown() {
+        AccessibilityService s = svc();
+        if (s == null || Build.VERSION.SDK_INT < 24) return false;
+        try {
+            android.util.DisplayMetrics dm =
+                    android.content.res.Resources.getSystem().getDisplayMetrics();
+            int x = dm.widthPixels / 2;
+            int fromY = (int) (dm.heightPixels * 0.12f);
+            int toY = (int) (dm.heightPixels * 0.90f);
+            Path path = new Path();
+            path.moveTo(x, fromY);
+            path.lineTo(x, toY);
+            GestureDescription.StrokeDescription stroke =
+                    new GestureDescription.StrokeDescription(path, 0, 300);
+            GestureDescription g = new GestureDescription.Builder().addStroke(stroke).build();
+            return s.dispatchGesture(g, null, null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 展开快捷设置面板（Android 12+ 只拉开通知栏，需再补一次下滑到完整 QS） */
+    static boolean quickSettings() {
+        AccessibilityService s = svc();
+        if (s == null) return false;
+        try {
+            return s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 收起快捷设置 / 通知面板。
+     *
+     * GLOBAL_ACTION_BACK 只能关掉面板里的详情页，收不起整个面板
+     * （实测第二次 BACK 无效）；反射调 StatusBarManager.collapsePanels()
+     * 才干净，需要 EXPAND_STATUS_BAR 权限（normal 级，装完就有）。
+     */
+    /** 上一次 collapsePanel 失败的原因，给日志用 */
+    static String lastPanelErr = "";
+
+    static boolean collapsePanel() {
+        AccessibilityService s = svc();
+        if (s == null) {
+            lastPanelErr = "无障碍服务没连上";
+            return false;
+        }
+        try {
+            Object sb = s.getSystemService("statusbar");
+            if (sb == null) {
+                lastPanelErr = "拿不到 statusbar 服务";
+                return false;
+            }
+            java.lang.reflect.Method m = sb.getClass().getMethod("collapsePanels");
+            m.invoke(sb);
+            lastPanelErr = "";
+            return true;
+        } catch (Throwable t) {
+            lastPanelErr = t.getClass().getSimpleName() + ": " + t.getMessage();
+            return false;
+        }
+    }
+
     static AccessibilityNodeInfo scrollable() {
         for (AccessibilityNodeInfo n : all()) {
             try {
@@ -528,7 +657,6 @@ final class A11y {
         }
         return null;
     }
-
     /** 页面已经滑到底时 ACTION_SCROLL_FORWARD 返回 false，据此判断到底没有 */
     static boolean canScrollForward() {
         AccessibilityNodeInfo sc = scrollable();
@@ -597,6 +725,32 @@ final class A11y {
     /** 某一页是否已经打开（按页面标题） */
     static boolean onPage(String title) {
         return hasText(title);
+    }
+
+    /** 诊断：服务连没连上、能看到几个窗口、active 窗口的根节点能不能读 */
+    static String diag() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            AccessibilityService s = svc();
+            sb.append("svc=").append(s != null);
+            if (s != null) {
+                java.util.List<android.view.accessibility.AccessibilityWindowInfo> ws = s.getWindows();
+                sb.append(" windows=").append(ws == null ? "null" : String.valueOf(ws.size()));
+                if (ws != null) {
+                    for (int i = 0; i < ws.size(); i++) {
+                        android.view.accessibility.AccessibilityWindowInfo w = ws.get(i);
+                        if (w == null) continue;
+                        sb.append(" [t=").append(w.getType())
+                                .append(" act=").append(w.isActive())
+                                .append(" root=").append(w.getRoot() != null).append("]");
+                    }
+                }
+            }
+            sb.append(" activeRoot=").append(root() != null);
+        } catch (Throwable t) {
+            sb.append(" err=").append(t);
+        }
+        return sb.toString();
     }
 
     /** 调试用：把当前屏上文本拼成一行，日志里能看到到底停在哪 */

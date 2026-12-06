@@ -2,6 +2,7 @@ package com.example.modemtest;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.os.Build;
 import android.provider.Settings;
 import android.telephony.TelephonyManager;
@@ -70,6 +71,25 @@ public class NetTestEngine {
     private static final String T_CHOOSE_NET = "选择网络";
     private static final String T_PREF = "首选网络类型";
 
+    /**
+     * WLAN 的抓手：快捷设置里的磁贴文案 + 「互联网」面板里的开关 id。
+     *
+     * 不再走 Settings$WifiSettingsActivity：这台 ROM 的 WLAN 设置页对无障碍
+     * 返回空窗口根节点（uiautomator 能读、getRootInActiveWindow 拿不到），
+     * 点上去也是白点。快捷设置和互联网面板都是 TYPE_SYSTEM 窗口，内容可读，
+     * 面板里的开关本身 clickable，ACTION_CLICK 就能翻，不依赖手势注入。
+     */
+    private static final String T_WIFI_TILE = "WLAN";
+    private static final String ID_WIFI_TOGGLE = "wifi_toggle";
+
+    /**
+     * 蓝牙开关不在「已连接的设备」首屏 —— 这台 ROM 把整行开关从该页删掉了，
+     * 必须下钻：设置 → 已连接的设备 → 连接偏好设置 → 蓝牙 → 「启用蓝牙」。
+     */
+    private static final String T_CONN_PREFS = "连接偏好设置";
+    private static final String T_BT_ENTRY = "蓝牙";
+    private static final String T_BT_SWITCH = "启用蓝牙";
+
     // ------------------------------------------------------------ 参数
 
     public static class Params {
@@ -81,6 +101,8 @@ public class NetTestEngine {
         public int offHoldMs = 6000;
 
         public boolean tAirplane = true;
+        public boolean tWifi = false;
+        public boolean tBt = false;
         public boolean tSearch = true;
         public boolean tSim = true;
         public boolean tPrefs = false;
@@ -100,6 +122,8 @@ public class NetTestEngine {
             p.onHoldMs = onHoldMs;
             p.offHoldMs = offHoldMs;
             p.tAirplane = tAirplane;
+            p.tWifi = tWifi;
+            p.tBt = tBt;
             p.tSearch = tSearch;
             p.tSim = tSim;
             p.tPrefs = tPrefs;
@@ -112,6 +136,8 @@ public class NetTestEngine {
             int n = 0;
             int sims = simIndex == 0 ? 2 : 1;
             if (tAirplane) n++;
+            if (tWifi) n++;
+            if (tBt) n++;
             if (tSearch) n += sims;
             if (tSim) n += sims;
             if (tPrefs) n += sims * Math.max(prefTypes.size(), 1);
@@ -229,7 +255,7 @@ public class NetTestEngine {
             // 飞行模式走直写 Settings 时不碰任何界面——它是唯一能在
             // 无障碍关着的情况下跑的项，不该被统一前置检查挡掉。
             if (needsA11y() && !A11y.ready()) {
-                log("无障碍服务未开启 —— 搜网 / SIM 停用 / 制式切换需要读取系统设置页");
+                log("无障碍服务未开启 —— WLAN / 蓝牙 / 搜网 / SIM 停用 / 制式切换都要点系统设置页");
                 Step s = new Step();
                 s.name = "前置检查";
                 s.pass = false;
@@ -247,6 +273,22 @@ public class NetTestEngine {
                     checkStop();
                     progress("飞行模式开关");
                     Step s = testAirplane();
+                    record(s);
+                    gap();
+                }
+
+                if (p.tWifi) {
+                    checkStop();
+                    progress("WLAN 开关");
+                    Step s = testWifi();
+                    record(s);
+                    gap();
+                }
+
+                if (p.tBt) {
+                    checkStop();
+                    progress("蓝牙开关");
+                    Step s = testBt();
                     record(s);
                     gap();
                 }
@@ -307,7 +349,7 @@ public class NetTestEngine {
      * 所以「只勾飞行模式 + 已授权」时可以完全不开无障碍。
      */
     private boolean needsA11y() {
-        if (p.tSearch || p.tSim || p.tPrefs) return true;
+        if (p.tSearch || p.tSim || p.tPrefs || p.tWifi || p.tBt) return true;
         return p.tAirplane && !canWriteSecureSettings();
     }
 
@@ -330,6 +372,8 @@ public class NetTestEngine {
         sb.append(" · 项目 ");
         List<String> t = new ArrayList<String>();
         if (p.tAirplane) t.add("飞行模式");
+        if (p.tWifi) t.add("WLAN");
+        if (p.tBt) t.add("蓝牙");
         if (p.tSearch) t.add("搜网");
         if (p.tSim) t.add("SIM停用");
         if (p.tPrefs) t.add("制式:" + p.prefTypes);
@@ -400,6 +444,407 @@ public class NetTestEngine {
             s.seconds = (System.currentTimeMillis() - t0) / 1000.0;
         }
         return s;
+    }
+
+    // ============================================================ 1b. WLAN / 蓝牙
+
+    private static final int RADIO_WIFI = 0;
+    private static final int RADIO_BT = 1;
+
+    /** WLAN 可达性：0=没试过 1=互联网面板能开 2=开不了 */
+    private int wifiPageState = 0;
+
+    private Step testWifi() {
+        return testRadioToggle(RADIO_WIFI, "WLAN 开关", T_WIFI_TILE);
+    }
+
+    private Step testBt() {
+        return testRadioToggle(RADIO_BT, "蓝牙开关", T_BT_SWITCH);
+    }
+
+    /**
+     * WLAN / 蓝牙的公共流程：归一 → 开 → 保持 → 关 → 保持 → 还原。
+     *
+     * 和飞行模式的差别：这两项没有可直写的开关（Android 10 起
+     * setWifiEnabled 对普通应用直接返回 false，蓝牙的 enable 同理），
+     * 只能点设置页里的真实 Switch。好处是开关本身是 checkable 节点，
+     * 读数、点击、回读都能走同一条链路，不像飞行模式那行被 ROM 裁掉。
+     *
+     * 判定以系统状态为准（WifiManager / BluetoothAdapter），界面 checked
+     * 只用来交叉印证，避免「界面看着翻了、系统没翻」的假通过。
+     */
+    private Step testRadioToggle(int kind, String name, String switchLabel) {
+        long t0 = System.currentTimeMillis();
+        Step s = new Step();
+        s.name = name;
+        boolean onOk = false, offOk = false, origOn = false;
+        try {
+            // WLAN 驱动方式在部分 ROM 上压根不存在，先探再跑，
+            // 免得每一步都白等 15s 超时，最后给一句没用的 FAIL。
+            if (kind == RADIO_WIFI && !wifiUsable()) {
+                s.detail = "无法驱动 WLAN：快捷设置里的「互联网」面板没能打开"
+                        + "（下拉与点磁贴都失败），setWifiEnabled 又被系统按"
+                        + "「targetSdk≥Q 的普通应用」拒绝。蓝牙项不受影响。";
+                log("  " + s.detail);
+                return s;
+            }
+            origOn = radioOn(kind);
+            log("  当前状态：" + (origOn ? "开" : "关") + "（系统）");
+
+            // 基线：先归到关闭态，否则「开启」这一步测不出变化
+            if (origOn) {
+                if (!toggleRadio(kind, false)) log("  基线：点开关失败");
+                if (!waitRadio(kind, false, 12000)) {
+                    log("  基线：原为开启，关闭未生效 —— 仍继续测");
+                } else {
+                    log("  基线：已归到关闭态");
+                }
+                A11y.sleep(600);
+            }
+
+            boolean clickedOn = toggleRadio(kind, true);
+            onOk = clickedOn && waitRadio(kind, true, 15000);
+            if (onOk && p.onHoldMs > 0) {
+                log("  已开启，保持 " + (p.onHoldMs / 1000f) + "s");
+                hold(p.onHoldMs);
+            } else if (!onOk) {
+                log("  开启失败（点击=" + clickedOn + " 系统=" + (radioOn(kind) ? "开" : "关") + "）");
+            }
+
+            boolean clickedOff = toggleRadio(kind, false);
+            offOk = clickedOff && waitRadio(kind, false, 15000);
+            if (offOk && p.offHoldMs > 0) {
+                log("  已关闭，保持 " + (p.offHoldMs / 1000f) + "s");
+                hold(p.offHoldMs);
+            } else if (!offOk) {
+                log("  关闭失败（点击=" + clickedOff + " 系统=" + (radioOn(kind) ? "开" : "关") + "）");
+            }
+
+            s.pass = onOk && offOk;
+            s.detail = "开启=" + (onOk ? "OK" : "FAIL")
+                    + "（保持" + (p.onHoldMs / 1000) + "s）"
+                    + " 关闭=" + (offOk ? "OK" : "FAIL")
+                    + "（保持" + (p.offHoldMs / 1000) + "s）"
+                    + " 当前=" + (radioOn(kind) ? "开" : "关")
+                    + "（" + driverName(kind) + "）";
+        } catch (Abort a) {
+            throw a;
+        } catch (Throwable t) {
+            s.detail = "异常: " + t;
+        } finally {
+            // 测完回到用户原来的状态：WLAN/蓝牙不像飞行模式，
+            // 把 WLAN 关掉会让人以为设备断网了
+            if (!stopping && origOn && !radioOn(kind)) {
+                log("  还原：原本是开启的，重新打开");
+                toggleRadio(kind, true);
+                waitRadio(kind, true, 10000);
+            }
+            // 面板收起来再走，免得挡住后面的搜网 / 制式切换页面
+            if (kind == RADIO_WIFI) closeQsPanel();
+            // 报告里的「当前」取的是还原之前的值，补一句测后状态，免得误读成没还原
+            if (!stopping && s.detail != null) {
+                s.detail += " 测后=" + (radioOn(kind) ? "开" : "关");
+            }
+            s.seconds = (System.currentTimeMillis() - t0) / 1000.0;
+        }
+        return s;
+    }
+
+    /** 实际用的驱动方式，写进报告方便排查 */
+    private String driverName(int kind) {
+        if (kind == RADIO_BT) return "设置页开关";
+        return wifiPageState == 1 ? "快捷设置·互联网面板" : "直调 API";
+    }
+
+    /**
+     * 把开关拨到 want，返回「点击动作是否发出」。
+     *
+     * 蓝牙走设置页三层下钻；WLAN 先试直调 API（targetSdk < Q 的构建才有戏），
+     * 不行再打开快捷设置的互联网面板点那个 Switch。
+     */
+    private boolean toggleRadio(int kind, boolean want) {
+        if (radioOn(kind) == want) return true;
+
+        if (kind == RADIO_BT) {
+            if (!ensureBtPage()) return false;
+            boolean ok = A11y.clickSwitch(T_BT_SWITCH);
+            A11y.sleep(800);
+            return ok;
+        }
+
+        if (wifiDirect(want)) {
+            A11y.sleep(400);
+            return true;
+        }
+        if (!openInternetPanel()) {
+            wifiPageState = 2;
+            return false;
+        }
+        return flipWifiSwitch(want);
+    }
+
+    /**
+     * WLAN 能不能驱动：只看「互联网面板能不能打开并读到那个 Switch」。
+     *
+     * 开跑前探一次，别让后面每次点击都白等超时。
+     */
+    private boolean wifiUsable() {
+        if (wifiPageState == 1) {
+            if (onInternetPanel()) return true;
+        } else if (wifiPageState == 2) {
+            return false;
+        }
+        if (openInternetPanel()) {
+            wifiPageState = 1;
+            return true;
+        }
+        wifiPageState = 2;
+        return false;
+    }
+
+    /** 「互联网」面板是否已经在屏上 —— 只认 id，不认文字（磁贴也叫 WLAN） */
+    private boolean onInternetPanel() {
+        return A11y.findByViewId(ID_WIFI_TOGGLE, true) != null;
+    }
+
+    /**
+     * 打开快捷设置里的「互联网」面板。
+     *
+     * 走两步：拉下快捷设置 → 点 WLAN 磁贴。磁贴里有两个可点区域，
+     * 左上角那一小块（qs_tile_toggle_target）是直接开关，整块（qs_tile_large）
+     * 按下去才是展开面板；我们要的是面板里那个能读能点的 Switch，
+     * 所以点文字所在的整块区域。
+     */
+    private boolean openInternetPanel() {
+        if (onInternetPanel()) return true;
+
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            A11y.quickSettings();
+            A11y.sleep(900);
+            if (A11y.findLabel(T_WIFI_TILE, true) == null) {
+                // Android 12+ 第一次只拉下通知栏，再滑一次才到完整 QS
+                A11y.swipeDown();
+                A11y.sleep(1000);
+            }
+            AccessibilityNodeInfo tile = A11y.findLabel(T_WIFI_TILE, true);
+            if (tile == null) {
+                log("  WLAN：第 " + attempt + " 次没找到快捷设置里的「" + T_WIFI_TILE
+                        + "」磁贴（" + A11y.diag() + "）");
+                continue;
+            }
+            Rect tr = A11y.bounds(tile);
+            if (tr.width() <= 0 || tr.height() <= 0) continue;
+            A11y.tap(tr.centerX(), tr.centerY());
+            if (waitPanel(3500)) {
+                log("  已打开互联网面板（第 " + attempt + " 次）");
+                return true;
+            }
+            log("  WLAN：第 " + attempt + " 次点磁贴后没等到面板");
+        }
+        return false;
+    }
+
+    private boolean waitPanel(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (onInternetPanel()) {
+                // 面板刚弹出时 Switch 状态可能还没绑定完，静置一下再读
+                A11y.sleep(500);
+                return true;
+            }
+            A11y.sleep(200);
+        }
+        return onInternetPanel();
+    }
+
+    /**
+     * 收起快捷设置面板。
+     *
+     * 顺序：BACK 先关掉面板里的详情页 → 反射 collapsePanels 收整块 →
+     * 都不行才回桌面（HOME 一定收得掉，但会把 App 顶到后台，放最后）。
+     */
+    private void closeQsPanel() {
+        if (!onInternetPanel() && A11y.findLabel(T_WIFI_TILE, true) == null) return;
+        if (onInternetPanel()) {
+            A11y.back();
+            A11y.sleep(400);
+        }
+        // collapsePanels 是异步动画：实测刚调用完 400ms 去读树，磁贴还在，
+        // 会被误判成「没收起」。轮询等它走完，最多 1.8s。
+        for (int i = 0; i < 6; i++) {
+            A11y.collapsePanel();
+            A11y.sleep(300);
+            if (A11y.findLabel(T_WIFI_TILE, true) == null) return;
+        }
+        log("  面板没收起（" + A11y.lastPanelErr + "），回桌面兜底");
+        A11y.home();
+        A11y.sleep(600);
+    }
+
+    /**
+     * 拨互联网面板里的 WLAN 开关。
+     *
+     * Switch 自身 clickable=true，ACTION_CLICK 比坐标注入可靠；
+     * 失败再退到点中心坐标。
+     */
+    private boolean flipWifiSwitch(boolean want) {
+        AccessibilityNodeInfo sw = A11y.findByViewId(ID_WIFI_TOGGLE, true);
+        if (sw == null) {
+            log("  WLAN：面板里没找到 " + ID_WIFI_TOGGLE);
+            return false;
+        }
+        Boolean cur = A11y.checkedNode(sw);
+        if (cur != null && cur == want) return true;
+        if (A11y.click(sw)) {
+            A11y.sleep(800);
+            return true;
+        }
+        Rect r = A11y.bounds(sw);
+        if (r.width() > 0 && r.height() > 0) return A11y.tap(r.centerX(), r.centerY());
+        return false;
+    }
+
+    /**
+     * 直调 WifiManager.setWifiEnabled。
+     *
+     * Android 10 起这条 API 对「targetSdk >= Q 的普通应用」一律返回 false，
+     * 只有系统应用 / 拿到 NETWORK_SETTINGS 才放行。返回 true 也只代表调用被
+     * 受理，真正是否翻过去仍由 waitRadio 用系统状态复核。
+     */
+    private boolean wifiDirect(boolean on) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return false;
+            boolean ok = wm.setWifiEnabled(on);
+            log("  直调 setWifiEnabled(" + on + ") → " + ok);
+            return ok;
+        } catch (Throwable t) {
+            log("  直调 setWifiEnabled 异常：" + t);
+            return false;
+        }
+    }
+
+    private boolean ensureBtPage() {
+        if (A11y.hasText(T_BT_SWITCH) && A11y.switchFor(T_BT_SWITCH) != null) return true;
+        return openBtPage();
+    }
+
+    /**
+     * 进到「启用蓝牙」那一页。逐级试，不猜自己在哪一层。
+     *
+     * 这台 ROM 的真实层级是三层：
+     *   已连接的设备 → 连接偏好设置（标题页，内含「蓝牙」行）→ 蓝牙页（启用蓝牙 + switch_widget）
+     *
+     * 但 ACTION_BLUETOOTH_SETTINGS 不一定落在最上层：Settings 的返回栈会被
+     * 原样恢复，上一轮把页面留在了「蓝牙」或「连接偏好设置」，再发同一个
+     * intent 只会把旧页面顶上来。v3.4 硬编码「首屏必须是已连接的设备」，
+     * 于是第一步就报「找不到连接偏好设置」—— 12-04 那次「挂在蓝牙项」
+     * 就是这个，不是卡死，是入口假设被上一轮的页面状态打破了。
+     *
+     * 所以改成三级瀑布：开关在不在 → 点「蓝牙」行能不能到 → 再下钻一层。
+     * 每一级都自己验证结果，落在哪一层都能收敛。
+     */
+    private boolean openBtPage() {
+        if (!startSettings(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return false;
+
+        // ① 已经落在「蓝牙」页：开关就在眼前（本 ROM 走 ACTION_BLUETOOTH_SETTINGS 的常态）
+        if (A11y.waitText(T_BT_SWITCH, 3000)) {
+            A11y.sleep(600);
+            return true;
+        }
+
+        // ② 落在「连接偏好设置」或「已连接的设备」：这两页都有一行「蓝牙」
+        if (clickRow(T_BT_ENTRY, 5000) && A11y.waitText(T_BT_SWITCH, 8000)) {
+            A11y.sleep(600);
+            return true;
+        }
+
+        // ③ 还差一层：先从「已连接的设备」进「连接偏好设置」，再点「蓝牙」
+        if (!clickRow(T_CONN_PREFS, 6000)) {
+            log("  蓝牙：找不到「" + T_CONN_PREFS + "」（页面：" + A11y.dump() + "）");
+            return false;
+        }
+        if (!clickRow(T_BT_ENTRY, 6000)) {
+            log("  蓝牙：「" + T_CONN_PREFS + "」页里找不到「" + T_BT_ENTRY + "」");
+            return false;
+        }
+        if (!A11y.waitText(T_BT_SWITCH, 8000)) {
+            log("  蓝牙：没出现「" + T_BT_SWITCH + "」（页面：" + A11y.dump() + "）");
+            return false;
+        }
+        A11y.sleep(600);
+        return true;
+    }
+
+    private boolean startSettings(Intent i) {
+        try {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            log("  打开设置页失败：" + t);
+            return false;
+        }
+        A11y.sleep(1000);
+        return true;
+    }
+
+    /**
+     * 点一行入口（文字节点，不可点，靠点在文字中心命中整行）。
+     *
+     * 点完必须静置：Android 17 的转场比文字出现慢，立刻找下一层会
+     * 命中上一页的残留节点 —— 和 SIM 停用踩的是同一个坑。
+     */
+    private boolean clickRow(String label, long waitMs) {
+        if (!A11y.waitText(label, waitMs)) {
+            if (!A11y.scrollTo(label, 3)) return false;
+            A11y.sleep(500);
+        }
+        AccessibilityNodeInfo n = A11y.find(label);
+        if (n == null) return false;
+        Rect r = A11y.bounds(n);
+        boolean ok = false;
+        if (r.width() > 0 && r.height() > 0) ok = A11y.tap(r.centerX(), r.centerY());
+        if (!ok) ok = A11y.click(n);
+        A11y.sleep(900);
+        return ok;
+    }
+
+    /** 系统侧真实状态：WLAN 读 WifiManager，蓝牙读 BluetoothAdapter */
+    private boolean radioOn(int kind) {
+        if (kind == RADIO_WIFI) {
+            try {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                        ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) return wm.isWifiEnabled();
+            } catch (Throwable ignore) { }
+            return globalFlag("wifi_on");
+        }
+        try {
+            android.bluetooth.BluetoothManager bm = (android.bluetooth.BluetoothManager)
+                    ctx.getApplicationContext().getSystemService(Context.BLUETOOTH_SERVICE);
+            android.bluetooth.BluetoothAdapter a = bm == null ? null : bm.getAdapter();
+            if (a != null) return a.isEnabled();
+        } catch (Throwable ignore) { }
+        return globalFlag("bluetooth_on");
+    }
+
+    private boolean globalFlag(String key) {
+        try {
+            return Settings.Global.getInt(ctx.getContentResolver(), key, 0) == 1;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean waitRadio(int kind, boolean want, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            checkStop();
+            if (radioOn(kind) == want) return true;
+            A11y.sleep(300);
+        }
+        return radioOn(kind) == want;
     }
 
     // ============================================================ 2. 搜网
@@ -645,9 +1090,15 @@ public class NetTestEngine {
                 initial = Boolean.TRUE;
             }
 
-            // 停用
+            // 停用。若首击被转场吞掉（弹窗没出现且卡仍就绪），页面静置后再补一次。
             A11y.clickSwitch(T_SIM_USE);
             boolean confirmed = confirmDialog(CONFIRM_BUTTONS, 15000);
+            if (!confirmed && simReady(sim)) {
+                log("  停用弹窗未出现，页面稳定后重试一次");
+                A11y.sleep(900);
+                A11y.clickSwitch(T_SIM_USE);
+                confirmed = confirmDialog(CONFIRM_BUTTONS, 8000);
+            }
             boolean offOk = waitSimNotReady(sim, 30000);
             log("  停用：" + (offOk ? "已停用" : "未停用") + "（确认按钮=" + (confirmed ? "有" : "无") + "）");
 
@@ -1132,7 +1583,13 @@ public class NetTestEngine {
             return false;
         }
         A11y.click(target);
-        return A11y.waitText(T_SIM_USE, 8000);
+        if (!A11y.waitText(T_SIM_USE, 8000)) return false;
+        // Android 17 上页面文本比布局稳定出现得更早：waitText 刚返回就点
+        // 「使用此 SIM 卡」，手势会被残留的转场动画吞掉——开关不翻、确认
+        // 弹窗也不出现（真机实测，关掉系统动画后同一份代码立刻正常）。
+        // 这里留一小段静置，让后续点击落在已经稳定的页面上。
+        A11y.sleep(800);
+        return true;
     }
 
     // ============================================================ 状态读取
@@ -1304,11 +1761,22 @@ public class NetTestEngine {
 
     // ============================================================ 报告
 
+    /** 报告里的版本号取 Manifest，别再写死 —— 之前硬编码 "3.2"，
+     *  v3.3 跑出来的报告也标着 3.2，对不上号。 */
+    private String appVersion() {
+        try {
+            return ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "unknown";
+        }
+    }
+
     private String writeReport(int pass, int fail, boolean stopped) {
         try {
             JSONObject root = new JSONObject();
             root.put("app", "ModemTest");
-            root.put("version", "3.2");
+            root.put("version", appVersion());
             root.put("started", iso(startedAt));
             root.put("finished", iso(System.currentTimeMillis()));
             root.put("stopped", stopped);
@@ -1329,6 +1797,8 @@ public class NetTestEngine {
             pj.put("airplane_on_hold_s", p.onHoldMs / 1000.0);
             pj.put("airplane_off_hold_s", p.offHoldMs / 1000.0);
             pj.put("test_airplane", p.tAirplane);
+            pj.put("test_wifi", p.tWifi);
+            pj.put("test_bt", p.tBt);
             pj.put("test_search", p.tSearch);
             pj.put("test_sim", p.tSim);
             pj.put("test_prefs", p.tPrefs);

@@ -1,15 +1,16 @@
 # ModemTest
 
 面向芯片 modem 测试的 Android 日常工具：**自动拨号**、**双卡轮流拨打**、**到点自动挂断**，
-以及 **v3.2 新增的网络自动化测试**（飞行模式 / 搜网 / SIM 停用 / 制式切换）。
+以及 **网络自动化测试**（飞行模式 / WLAN / 蓝牙 / 搜网 / SIM 停用 / 制式切换）。
 无需 root，普通应用权限即可运行。
 
 - 包名：`com.example.modemtest`
 - minSdk 26（Android 8.0）/ targetSdk 30（Android 11）
-- 已验证可运行：Android 8 ~ 14（v2.8 真机验证）；v3.2 在 Android 16 / SuperLead CHAL1X 上完整跑通
+- 已验证可运行：Android 8 ~ 14（v2.8 真机验证）；v3.2 / v3.3 在 Android 16 / 17 / SuperLead CHAL1X 上完整跑通
 - v3.0 为 Material 3 Expressive 界面重做 + 移除 ping 模块
 - v3.1 起所有输入自动落盘（退出/切后台即保存，重启自动恢复）
 - v3.2 新增网络自动化测试，不需要电脑、不需要 adb、不需要插线
+- v3.3 增 WLAN / 蓝牙开关测试（蓝牙真机通过；WLAN 在 v3.4 改走快捷设置面板后也跑通）
 
 ---
 
@@ -70,26 +71,61 @@
 
 ---
 
-## 网络自动化测试（v3.2）
+## 网络自动化测试（v3.2 / v3.3 增 WLAN·蓝牙，v3.4 修 WLAN 通路）
 
 主界面点「网络测试」进入。功能等价于 PC 端的 `AndroidNetTest`，但全部跑在设备内——
 原来靠电脑 `adb shell uiautomator dump + input tap` 干的活，改成无障碍服务直接读控件树、
 `dispatchGesture` 注入点击。**不插线、不装 adb、不需要 root。**
 
-### 四项测试
+### 测试项
 
 | 项 | 做什么 | 判据 |
 |---|---|---|
 | 飞行模式开关 | 开 → 保持 N 秒 → 关 → 保持 N 秒 | `Settings.Global.airplane_mode_on` |
+| WLAN 开关（v3.4） | 下拉快捷设置 → 点 WLAN 磁贴 → 互联网面板里点 Switch，开 → 保持 → 关 → 保持，测完还原 | `WifiManager.isWifiEnabled()` |
+| 蓝牙开关（v3.3） | 设置 → 已连接的设备 → 连接偏好设置 → 蓝牙 → 开关 | `BluetoothAdapter.isEnabled()` |
 | 搜网 | 关掉「自动选择网络」，等运营商列表出来 | 列表非空；记录耗时与运营商个数 |
 | SIM 停用 / 启用 | 点开关 → 确认弹窗 → 走完启用引导 → 等 SIM 就绪 | `TelephonyManager.getSimState()` |
 | 首选网络类型 | 逐项切 5G / LTE / 3G / 2G，切完回读校验 | 详情页回显值 |
+
+WLAN / 蓝牙默认不勾选（会在设置页之间跳转，测完自动还原用户原来的开关状态）。
 
 参数：总轮数、项间间隔、搜网超时、飞行模式开关保持时间、被测卡（双卡 / SIM1 / SIM2）、
 只在勾选的制式之间切换。全部自动保存。
 
 结果写 JSON 到 `Android/data/com.example.modemtest/files/reports/`，含每步耗时、结果、
 失败原因、运营商列表与参数快照。界面「打开报告目录」直达。
+
+### WLAN 走「快捷设置 → 互联网面板」（v3.4 真机跑通）
+
+v3.3 曾把 WLAN 判成「本机不支持」，那是**找错了门**。真正能走的路是
+Android 12+ 的快捷设置「互联网」面板（`InternetPanel`），不是 `WifiSettingsActivity`：
+
+- `Settings$WifiSettingsActivity` 对无障碍服务返回**空窗口根节点**：`getWindows()` 能看到窗口、
+  `isActive=true`，但 `getRoot()` 是 null，一个控件都读不到（`uiautomator` 能读，因为它走 shell 的 UiAutomation）。
+- **互联网面板是可读的**。它和快捷设置面板都是 `TYPE_SYSTEM` 窗口，而 v3.3 的
+  `A11y.roots()` 主动把系统窗口全过滤掉了（为了避开状态栏里「5G」字样污染制式判断），
+  所以 `hasText("WLAN")` 永远为 false —— **能力没问题，是读取范围被自己关掉了**。
+- 面板里的开关 `wifi_toggle` 是 `clickable=true` 的 `Switch`，`ACTION_CLICK` 直接生效，
+  **不需要手势注入**，绕开了此前 `dispatchGesture` 在这类窗口上的不确定性。
+
+v3.4 的做法：`performGlobalAction(QUICK_SETTINGS)` 拉下快捷设置（Android 12+ 只拉开通知栏，
+读不到磁贴就再补一次 `swipeDown`）→ 点 WLAN 磁贴的整块区域（左上角那一小块
+`qs_tile_toggle_target` 是直接开关，整块 `qs_tile_large` 才是展开面板）→
+在面板里按 `wifi_toggle` 这个 id 点 Switch。
+
+配套改动：`A11y.roots(boolean includeSys)` / `all(boolean includeSys)` 默认行为不变
+（其余测试仍不吃系统窗口），只有 WLAN 这条链路显式要求并入；面板用完用
+`StatusBarManager.collapsePanels()` 收起（`EXPAND_STATUS_BAR`，normal 级权限，装完即得），
+收不掉才回桌面兜底。
+
+仍然堵死的两条路，留作参考：
+
+- `WifiManager.setWifiEnabled()`：Android 10 起对 targetSdk ≥ Q 的普通应用直接返回 false
+  （试过把 targetSdk 降到 28，这台机仍然返回 false）；`NETWORK_SETTINGS` 是
+  signature|privileged，`pm grant` 报 "not a changeable permission type"。
+- 磁贴左上角那个直接开关（`qs_tile_toggle_target`）：`input tap` 打上去也没反应，
+  只能走「点整块 → 面板里点 Switch」这条路。
 
 ### 首次安装必须做一次（否则飞行模式走慢路径）
 
@@ -216,6 +252,8 @@ M3 的 Segmented Button 和圆角进度条在 AOSP 里没有可直接用的实�
 
 ## 已知限制
 
+- **WLAN 开关需要「互联网」面板**（Android 12+）。CHAL1X / Android 17 已真机跑通；
+  更老的 ROM 没有这个面板，会退回「探不到就报不可用」，不会卡住。
 - **不能自动切换网络模式**（NR/LTE/WCDMA/GSM）。普通应用无 root、无系统签名时三条路
   （carrier 特权 / `WRITE_SECURE_SETTINGS` 被 MDM 改回 / `MODIFY_PHONE_STATE`）全堵死，
   只能跳系统 SIM 设置页让手动人改。该功能已从代码中移除。
@@ -232,6 +270,9 @@ M3 的 Segmented Button 和圆角进度条在 AOSP 里没有可直接用的实�
 
 | 版本 | 变更 |
 |---|---|
+| **v3.5** | **修收尾不回前台 + 蓝牙入口写死**：跑完最后一步时前台还停在系统设置页，`onFinished` 的结果和 toast 用户都看不见，看起来跟卡死一样（v3.4 记的「挂在蓝牙项」就是这么误判的）→ 新增 `comeBackToFront()`，`moveTaskToFront` 优先、`startActivity` 兜底，权限 +1（`REORDER_TASKS`，normal 级）；`openBtPage()` 从「首屏必须是已连接的设备」改成三级瀑布（开关在首屏 → 点「蓝牙」行 → 再下钻「连接偏好设置」），不再被上一轮留下的页面状态打断。CHAL1X / Android 17 三种起始页面状态各跑一轮，全 3/3 |
+| **v3.4** | **WLAN 改走快捷设置「互联网」面板**：不再找 `WifiSettingsActivity`（该页对无障碍返回空根节点），改为下拉快捷设置 → 点 WLAN 磁贴 → 面板内点 `wifi_toggle` Switch；`A11y` 增 `roots(boolean)/all(boolean)` 按需并入 `TYPE_SYSTEM` 窗口（默认行为不变，避免状态栏「5G」污染制式判断）、`findByViewId`、`collapsePanel`（反射 `StatusBarManager.collapsePanels`）；面板用完自动收起；报告里的 `version` 改读 Manifest（原先硬编码 `"3.2"`，v3.3 的报告也标着 3.2）；权限 +1（`EXPAND_STATUS_BAR`，normal 级）。CHAL1X / Android 17 实测开启=OK、关闭=OK |
+| **v3.3** | **新增 WLAN / 蓝牙开关测试**：WLAN 走设置页开关（本机 ROM 读不到，已能识别并明确报「本机不支持」）；蓝牙走「已连接的设备 → 连接偏好设置 → 蓝牙 → 启用蓝牙」三层下钻，真机通过；两项测完自动还原用户原来的开关状态；权限 +3（ACCESS_WIFI_STATE / CHANGE_WIFI_STATE / BLUETOOTH 系列）；`A11y.diag()` 便于排查「页面上有、程序读不到」 |
 | **v3.2** | **网络自动化测试**：新增 `A11y`（控件树操作）/`NetTestEngine`（四项测试）/`NetTestActivity`（界面）；飞行模式直写 Settings（需 adb grant，无权限自动降级为点界面）；制式能力按机型自动记录并过滤；权限 6 → 7 条（+ WRITE_SECURE_SETTINGS） |
 | **v3.1** | **配置自动保存**：`onPause` 时落盘全部输入（原来只在点「开始」时存，填完直接退出就丢了）；参数改存字符串、保留原样输入；启动时在日志里回显「已载入上次配置」；兼容 v3.0 及更早存的整型数据 |
 | **v3.0** | **Material 3 Expressive 界面 + 移除 ping**：pill 按钮 / 24dp 卡片 / 三段互斥模式选择器 / 底部固定操作栏；自绘 `Segmented`、`M3Progress`、`M3Switch`；拨号模式从两个可同时勾选的 CheckBox 改为互斥选择（原组合「轮流+双卡」是非法态）；权限 8 → 6 条 |

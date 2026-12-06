@@ -1,6 +1,7 @@
 package com.example.modemtest;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -63,13 +64,13 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
     private EditText etCycles, etGap, etScan, etPrefWait, etOnHold, etOffHold;
     private UiKit.Segmented segSim;
-    private UiKit.M3Switch swAirplane, swSearch, swSim, swPrefs;
+    private UiKit.M3Switch swAirplane, swWifi, swBt, swSearch, swSim, swPrefs;
     private final List<TextView> prefChips = new ArrayList<TextView>();
     private final List<String> prefSelected = new ArrayList<String>();
 
     private TextView btnRun, tvProgressLabel, tvProgressNum, tvLog, tvA11y, tvResult;
     private TextView tvHeroState;
-    private final TextView[] itemStatus = new TextView[4];
+    private final TextView[] itemStatus = new TextView[6];
     private LinearLayout logCard;
     private UiKit.M3Progress pbProgress;
     private ScrollView svLog;
@@ -267,14 +268,20 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         swAirplane = k.switchView(true);
         card.addView(itemRow(0, "飞行模式开关", "开 → 保持 → 关 → 保持", swAirplane));
 
+        swWifi = k.switchView(false);
+        card.addView(itemRow(1, "WLAN 开关", "下拉快捷设置 → 互联网面板，开 → 关，测完还原", swWifi));
+
+        swBt = k.switchView(false);
+        card.addView(itemRow(2, "蓝牙开关", "连接偏好设置 → 蓝牙，开 → 关，测完还原", swBt));
+
         swSearch = k.switchView(true);
-        card.addView(itemRow(1, "搜网", "关自动选网，统计运营商数量", swSearch));
+        card.addView(itemRow(3, "搜网", "关自动选网，统计运营商数量", swSearch));
 
         swSim = k.switchView(true);
-        card.addView(itemRow(2, "SIM 停用 / 启用", "点开关 + 走完启用引导", swSim));
+        card.addView(itemRow(4, "SIM 停用 / 启用", "点开关 + 走完启用引导", swSim));
 
         swPrefs = k.switchView(false);
-        card.addView(itemRow(3, "首选网络类型", "逐项切换并校验回显值", swPrefs));
+        card.addView(itemRow(5, "首选网络类型", "逐项切换并校验回显值", swPrefs));
 
         // 制式多选：没勾的制式不会被切换
         TextView lbl = k.tag("只在勾选的制式之间切换");
@@ -479,13 +486,15 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
     // ============================================================ 测试项状态行
 
-    /** Step 名 / progress 标签 -> 测试项下标（引擎命名：飞行模式开关 / SIMx 搜网 / SIMx 停用/启用 / SIMx 制式 → …） */
+    /** Step 名 / progress 标签 -> 测试项下标（引擎命名：飞行模式开关 / WLAN 开关 / 蓝牙开关 / SIMx 搜网 / SIMx 停用/启用 / SIMx 制式 → …） */
     private static int itemIndexFor(String name) {
         if (name == null) return -1;
         if (name.contains("飞行")) return 0;
-        if (name.contains("搜网")) return 1;
-        if (name.contains("停用")) return 2;
-        if (name.contains("制式")) return 3;
+        if (name.contains("WLAN")) return 1;
+        if (name.contains("蓝牙")) return 2;
+        if (name.contains("搜网")) return 3;
+        if (name.contains("停用")) return 4;
+        if (name.contains("制式")) return 5;
         return -1;
     }
 
@@ -544,6 +553,8 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         p.onHoldMs = num(etOnHold, 3, 0, 60) * 1000;
         p.offHoldMs = num(etOffHold, 6, 0, 60) * 1000;
         p.tAirplane = swAirplane.isChecked();
+        p.tWifi = swWifi.isChecked();
+        p.tBt = swBt.isChecked();
         p.tSearch = swSearch.isChecked();
         p.tSim = swSim.isChecked();
         p.tPrefs = swPrefs.isChecked();
@@ -560,6 +571,8 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         etOnHold.setText(String.valueOf(p.onHoldMs / 1000));
         etOffHold.setText(String.valueOf(p.offHoldMs / 1000));
         swAirplane.setChecked(p.tAirplane);
+        swWifi.setChecked(p.tWifi);
+        swBt.setChecked(p.tBt);
         swSearch.setChecked(p.tSearch);
         swSim.setChecked(p.tSim);
         swPrefs.setChecked(p.tPrefs);
@@ -589,6 +602,8 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
             p.onHoldMs = sp.getInt("onhold", p.onHoldMs);
             p.offHoldMs = sp.getInt("offhold", p.offHoldMs);
             p.tAirplane = sp.getBoolean("t_airplane", p.tAirplane);
+            p.tWifi = sp.getBoolean("t_wifi", p.tWifi);
+            p.tBt = sp.getBoolean("t_bt", p.tBt);
             p.tSearch = sp.getBoolean("t_search", p.tSearch);
             p.tSim = sp.getBoolean("t_sim", p.tSim);
             p.tPrefs = sp.getBoolean("t_prefs", p.tPrefs);
@@ -615,6 +630,8 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
             e.putInt("onhold", p.onHoldMs);
             e.putInt("offhold", p.offHoldMs);
             e.putBoolean("t_airplane", p.tAirplane);
+            e.putBoolean("t_wifi", p.tWifi);
+            e.putBoolean("t_bt", p.tBt);
             e.putBoolean("t_search", p.tSearch);
             e.putBoolean("t_sim", p.tSim);
             e.putBoolean("t_prefs", p.tPrefs);
@@ -640,10 +657,11 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
     private void startTest() {
         NetTestEngine.Params p = collect();
-        android.util.Log.d("NetTest", "startTest 参数: 飞行=" + p.tAirplane + " 搜网=" + p.tSearch
+        android.util.Log.d("NetTest", "startTest 参数: 飞行=" + p.tAirplane + " WLAN=" + p.tWifi
+                + " 蓝牙=" + p.tBt + " 搜网=" + p.tSearch
                 + " SIM=" + p.tSim + " 制式=" + p.tPrefs
                 + " needA11y=" + needsA11y(p) + " a11yReady=" + A11y.ready());
-        if (!p.tAirplane && !p.tSearch && !p.tSim && !p.tPrefs) {
+        if (!p.tAirplane && !p.tWifi && !p.tBt && !p.tSearch && !p.tSim && !p.tPrefs) {
             toast("至少勾选一个测试项");
             return;
         }
@@ -667,7 +685,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
                 return;
             }
             a11yRetried = false;
-            toast("搜网 / SIM / 制式 需要无障碍服务，请先开启");
+            toast("WLAN / 蓝牙 / 搜网 / SIM / 制式 需要无障碍服务，请先开启");
             openAccessibility();
             return;
         }
@@ -694,7 +712,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
 
     /** 本次勾选的项是否需要无障碍（飞行模式能直写就不需要） */
     private boolean needsA11y(NetTestEngine.Params p) {
-        if (p.tSearch || p.tSim || p.tPrefs) return true;
+        if (p.tSearch || p.tSim || p.tPrefs || p.tWifi || p.tBt) return true;
         if (!p.tAirplane) return false;
         try {
             return checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
@@ -804,6 +822,7 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
         Holder.reportPath = reportPath;
         ui.post(new Runnable() {
             public void run() {
+                comeBackToFront();
                 applyRunButton();
                 tvResult.setText((stopped ? "已停止" : "完成")
                         + " · 通过 " + pass + " · 失败 " + fail
@@ -811,6 +830,41 @@ public class NetTestActivity extends Activity implements NetTestEngine.Listener 
                 toast(stopped ? "已停止" : ("完成：通过 " + pass + "，失败 " + fail));
             }
         });
+    }
+
+    /**
+     * 跑完把本页拉回前台。
+     *
+     * 最后一步（蓝牙 / 搜网 / SIM / 制式）会把系统设置页留在最上层，App 沉到后台，
+     * 于是 onFinished 的 toast 和「完成 · 通过 N」一样都看不见 —— 12-04 那次
+     * 「挂在蓝牙项」的误判就是这么来的：其实三项全过了，只是没人看得到。
+     *
+     * 优先 moveTaskToFront（REORDER_TASKS，normal 级，装完即得）；这条被 ROM
+     * 拦掉时退回 startActivity 重排。本应用挂着系统绑定的无障碍服务，属于
+     * 后台启动 Activity 的豁免情形，第二条在 targetSdk 30 上可用。
+     */
+    private void comeBackToFront() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) {
+                am.moveTaskToFront(getTaskId(), ActivityManager.MOVE_TASK_NO_USER_ACTION);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("NetTest", "  moveTaskToFront 失败：" + t);
+        }
+        // 上面那条是异步动画，给 400ms 再判；没拿到焦点说明被拦了，换第二条路。
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                if (hasWindowFocus()) return;
+                try {
+                    Intent i = new Intent(NetTestActivity.this, NetTestActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    startActivity(i);
+                } catch (Throwable t) {
+                    android.util.Log.w("NetTest", "  startActivity 回前台失败：" + t);
+                }
+            }
+        }, 400);
     }
 
     // ============================================================ 杂项

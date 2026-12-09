@@ -219,6 +219,7 @@ public class NetTestEngine {
 
     public void start() {
         if (running()) return;
+        A11y.abortWaits = false;
         worker = new Thread(new Runnable() {
             public void run() {
                 loop();
@@ -230,6 +231,7 @@ public class NetTestEngine {
     /** 立即停止：不走完当前步骤，也不恢复设备状态（与 PC 版行为一致） */
     public void stop() {
         stopping = true;
+        A11y.abortWaits = true;
         Thread w = worker;
         if (w != null) w.interrupt();
     }
@@ -332,6 +334,7 @@ public class NetTestEngine {
             log("异常中止：" + t);
             stopped = true;
         } finally {
+            A11y.abortWaits = false;
             for (Step s : steps) {
                 if (s.pass) pass++;
                 else fail++;
@@ -540,7 +543,7 @@ public class NetTestEngine {
                 waitRadio(kind, true, 10000);
             }
             // 面板收起来再走，免得挡住后面的搜网 / 制式切换页面
-            if (kind == RADIO_WIFI) closeQsPanel();
+            if (kind == RADIO_WIFI && !stopping) closeQsPanel();
             // 报告里的「当前」取的是还原之前的值，补一句测后状态，免得误读成没还原
             if (!stopping && s.detail != null) {
                 s.detail += " 测后=" + (radioOn(kind) ? "开" : "关");
@@ -567,6 +570,7 @@ public class NetTestEngine {
 
         if (kind == RADIO_BT) {
             if (!ensureBtPage()) return false;
+            checkStop();
             boolean ok = A11y.clickSwitch(T_BT_SWITCH);
             A11y.sleep(800);
             return ok;
@@ -647,6 +651,7 @@ public class NetTestEngine {
     private boolean waitPanel(long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
+            checkStop();
             if (onInternetPanel()) {
                 // 面板刚弹出时 Switch 状态可能还没绑定完，静置一下再读
                 A11y.sleep(500);
@@ -753,12 +758,14 @@ public class NetTestEngine {
             A11y.sleep(600);
             return true;
         }
+        checkStop();
 
         // ② 落在「连接偏好设置」或「已连接的设备」：这两页都有一行「蓝牙」
         if (clickRow(T_BT_ENTRY, 5000) && A11y.waitText(T_BT_SWITCH, 8000)) {
             A11y.sleep(600);
             return true;
         }
+        checkStop();
 
         // ③ 还差一层：先从「已连接的设备」进「连接偏好设置」，再点「蓝牙」
         if (!clickRow(T_CONN_PREFS, 6000)) {
@@ -800,6 +807,7 @@ public class NetTestEngine {
             if (!A11y.scrollTo(label, 3)) return false;
             A11y.sleep(500);
         }
+        checkStop();
         AccessibilityNodeInfo n = A11y.find(label);
         if (n == null) return false;
         Rect r = A11y.bounds(n);
@@ -900,6 +908,7 @@ public class NetTestEngine {
                 // 选网页加载要 10s 左右，waitText 容易判早，照着 false 就不 back，
                 // 会卡在选网页上、后面 openSimDetail 必然失败（实测踩过）
                 for (int k = 0; k < 4 && !A11y.hasText(T_AUTO_SELECT); k++) {
+                    checkStop();
                     A11y.back();
                     A11y.sleep(500);
                 }
@@ -972,6 +981,7 @@ public class NetTestEngine {
         }
         long start = System.currentTimeMillis();
         r.entered = A11y.waitText(T_CHOOSE_NET, 10000);
+        checkStop();
         log("  选网页面进入=" + (r.entered ? "OK" : "FAIL") + "，开始计时");
 
         long deadline = start + Math.max(p.scanTimeoutMs, 10000);
@@ -1169,6 +1179,7 @@ public class NetTestEngine {
                 // 等这一页翻过去再判断
                 long gone = System.currentTimeMillis() + 6000;
                 while (System.currentTimeMillis() < gone) {
+                    checkStop();
                     AccessibilityNodeInfo cur = A11y.findText(tx);
                     if (cur == null || Math.abs(A11y.bounds(cur).top - A11y.bounds(btn).top) > 60) break;
                     A11y.sleep(150);
@@ -1212,6 +1223,7 @@ public class NetTestEngine {
             // 弹窗没消失说明点击被过渡动画吞了，回到循环再点一次
             long gone = System.currentTimeMillis() + 4000;
             while (System.currentTimeMillis() < gone) {
+                checkStop();
                 A11y.sleep(150);
                 boolean still = false;
                 for (String lb : labels) if (A11y.hasText(lb)) still = true;
@@ -1584,6 +1596,7 @@ public class NetTestEngine {
         }
         A11y.click(target);
         if (!A11y.waitText(T_SIM_USE, 8000)) return false;
+        checkStop();
         // Android 17 上页面文本比布局稳定出现得更早：waitText 刚返回就点
         // 「使用此 SIM 卡」，手势会被残留的转场动画吞掉——开关不翻、确认
         // 弹窗也不出现（真机实测，关掉系统动画后同一份代码立刻正常）。

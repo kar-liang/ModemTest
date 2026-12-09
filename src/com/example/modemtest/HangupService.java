@@ -32,6 +32,22 @@ public class HangupService extends AccessibilityService {
 
     @Override public void onInterrupt() { }
 
+    /**
+     * 用户把 App 从最近任务里划掉时，顺手停掉正在跑的网络测试。
+     *
+     * 测试线程在 App 进程里、服务又被系统绑定着，划掉任务本身杀不掉它，
+     * 不在这里停，测试会继续在后台操控设置页，看起来就是「怎么都停不下来」。
+     */
+    @Override public void onTaskRemoved(android.content.Intent rootIntent) {
+        try {
+            if (NetTestActivity.Holder.running()) {
+                NetTestEngine e = NetTestActivity.Holder.engine;
+                if (e != null) e.stop();
+            }
+        } catch (Throwable ignore) { }
+        super.onTaskRemoved(rootIntent);
+    }
+
     @Override public boolean onUnbind(android.content.Intent intent) {
         sInstance = null;
         return super.onUnbind(intent);

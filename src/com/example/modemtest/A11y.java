@@ -31,6 +31,13 @@ final class A11y {
     /** 同行的判定容差（px）：y 区间有重叠就算同一行，不要求和 label 完全对齐 */
     private static final int ROW_SLOP = 6;
 
+    /**
+     * 停止信号：网络测试引擎 stop() 时置 true，waitText / waitGone / scrollTo
+     * 的轮询会立刻返回 false，不再把整段超时等完。引擎 start() 和跑完时
+     * 都会清回 false，避免毒到拨号页后续的等待。
+     */
+    public static volatile boolean abortWaits = false;
+
     static AccessibilityService svc() {
         return HangupService.service();
     }
@@ -544,6 +551,7 @@ final class A11y {
     static boolean scrollTo(String target, int maxSwipes) {
         if (hasText(target)) return true;
         for (int i = 0; i < maxSwipes; i++) {
+            if (abortWaits) return false;
             // 手势优先：设置页的 recycler 有嵌套滚动，对它发 ACTION_SCROLL_FORWARD
             // 常常返回 true 但页面纹丝不动（事件被内层消费掉了）。手势是直接注入
             // 触摸，与 adb input swipe 等价，实测才推得动。
@@ -682,6 +690,7 @@ final class A11y {
     static boolean waitText(String target, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
+            if (abortWaits) return false;
             if (hasText(target)) return true;
             sleep(120);
         }
@@ -692,6 +701,7 @@ final class A11y {
     static boolean waitGone(String target, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
+            if (abortWaits) return false;
             if (!hasText(target)) return true;
             sleep(120);
         }

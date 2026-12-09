@@ -92,6 +92,9 @@ public class MainActivity extends Activity {
 
     // ---- 拨号状态机 ----
     private boolean dialing = false;
+    /** 已排队的定时回调：具名持有，停止/销毁时才能 removeCallbacks 撤掉，
+     *  否则点了停止，排队中的 dialNext 还会把下一通拨出去。 */
+    private Runnable hangupTask, nextTask;
     private int dialIndex = 0, totalCalls = 0;
     /**
      * 本次运行的参数，同样按号码分两套（下标 0 = 号码1，1 = 号码2）。
@@ -898,8 +901,10 @@ public class MainActivity extends Activity {
         // 通话时长和间隔都取「这一通的号码」那一套：间隔是这通挂断后要等的时间，
         // 归属刚打完的号码比归属下一通更符合「每个号码各跑各的节奏」这个直觉。
         final long talk = talkMs[ni], gap = gapMs[ni];
-        ui.postDelayed(new Runnable(){ public void run(){ hangup(); }}, talk);
-        ui.postDelayed(new Runnable(){ public void run(){ dialNext(); }}, talk + gap);
+        hangupTask = new Runnable(){ public void run(){ hangup(); }};
+        nextTask = new Runnable(){ public void run(){ dialNext(); }};
+        ui.postDelayed(hangupTask, talk);
+        ui.postDelayed(nextTask, talk + gap);
     }
 
     private void placeCall(String number, PhoneAccountHandle handle) {
@@ -921,11 +926,31 @@ public class MainActivity extends Activity {
     private void stopDial() {
         if (!dialing) { toast("没有在进行"); return; }
         dialing = false;
+        cancelDialTasks();
         applyMainButton();
         status("已手动停止");
         tvProgressLabel.setText("已停止");
         log("手动停止（已拨 " + count1 + " / " + count2 + "）");
         hangup();
+    }
+
+    /** 撤掉已排队的挂断/下一通回调（只撤这两个具名任务，不动 ui 上的其它投递） */
+    private void cancelDialTasks() {
+        if (hangupTask != null) ui.removeCallbacks(hangupTask);
+        if (nextTask != null) ui.removeCallbacks(nextTask);
+    }
+
+    /**
+     * 划掉最近任务会销毁 Activity：正在拨号就一并停掉，别让排队回调
+     * 在进程被回收前把下一通拨出去。转屏等配置变化不算停止。
+     */
+    @Override protected void onDestroy() {
+        if (!isChangingConfigurations() && dialing) {
+            dialing = false;
+            cancelDialTasks();
+            try { hangup(); } catch (Throwable ignore) { }
+        }
+        super.onDestroy();
     }
 
     /**
